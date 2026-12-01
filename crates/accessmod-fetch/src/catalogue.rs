@@ -128,6 +128,19 @@ pub fn dem_tiles(b: &Bounds) -> Vec<Asset> {
         .collect()
 }
 
+/// Extent of each tile of [`dem_tiles`], in the same order.
+pub fn dem_tile_bounds(b: &Bounds) -> Vec<Bounds> {
+    tiles(b, 1)
+        .into_iter()
+        .map(|(lat, lon)| Bounds {
+            west: f64::from(lon),
+            south: f64::from(lat),
+            east: f64::from(lon + 1),
+            north: f64::from(lat + 1),
+        })
+        .collect()
+}
+
 /// ESA WorldCover 2021 tiles over `b`.
 pub fn land_cover_tiles(b: &Bounds) -> Vec<Asset> {
     tiles(b, 3)
@@ -410,6 +423,17 @@ mod tests {
             north: 10.0,
         };
         assert_eq!(dem_tiles(&edge).len(), 1);
+        // One extent per tile, in the order of the tiles.
+        let extents = dem_tile_bounds(&rwanda);
+        assert_eq!(extents.len(), names.len());
+        for (extent, name) in extents.iter().zip(&names) {
+            let corner = format!(
+                "{}_00_{}_00",
+                lat_name(extent.south as i32, 2),
+                lon_name(extent.west as i32, 3)
+            );
+            assert!(name.contains(&corner), "{name} {corner}");
+        }
     }
 
     #[test]

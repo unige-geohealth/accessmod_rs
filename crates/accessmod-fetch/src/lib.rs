@@ -28,8 +28,13 @@ use sha2::{Digest, Sha256};
 pub enum Error {
     /// The file does not exist at the source (404, 403 on public buckets):
     /// e.g. a tile at sea.
-    #[error("{0}: not found at the source")]
-    Absent(String),
+    #[error("{url}: not found at the source")]
+    Absent {
+        /// URL asked.
+        url: String,
+        /// HTTP status; 403 may also be a refusal (a proxy).
+        status: u16,
+    },
     /// The network or the server failed, after retries.
     #[error("{url}: {message}")]
     Network {
@@ -219,7 +224,12 @@ impl Client {
         let status = response.status().as_u16();
         match status {
             200 => {}
-            403 | 404 | 410 => return Err(Error::Absent(url.to_owned())),
+            403 | 404 | 410 => {
+                return Err(Error::Absent {
+                    url: url.to_owned(),
+                    status,
+                });
+            }
             408 | 425 | 429 | 500..=599 => return Err(network(format!("HTTP {status}"))),
             _ => {
                 return Err(Error::Content {

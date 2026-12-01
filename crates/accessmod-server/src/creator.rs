@@ -121,7 +121,7 @@ fn boundary_metadata(state: &AppState, iso3: &str, level: u8) -> ApiResult<Value
     let asset = catalogue::boundary(iso3, level)
         .ok_or_else(|| ApiError::BadRequest(format!("no country {iso3:?} or level {level}")))?;
     let fetched = get(state, &asset, &|| false, &mut |_, _| {}).map_err(|e| match e {
-        accessmod_fetch::Error::Absent(_) => {
+        accessmod_fetch::Error::Absent { .. } => {
             ApiError::NotFound(format!("geoBoundaries has no level {level} for {iso3}"))
         }
         other => ApiError::Engine(fetch_error(other)),
@@ -544,6 +544,9 @@ fn build(
         south: b.south - margin,
         north: b.north + margin,
     };
+    // The DEM tiles come first in `assets`.
+    let dem_bounds = catalogue::dem_tile_bounds(&b);
+    let mut dem_sea = Vec::new();
     let mut assets: Vec<(&'static str, Asset)> = catalogue::dem_tiles(&b)
         .into_iter()
         .map(|a| ("dem", a))
@@ -593,13 +596,16 @@ fn build(
     };
     let total = (assets.len() + tiles.len()) as u64;
     let mut got: Vec<(&'static str, Fetched)> = Vec::new();
-    let mut absent = Vec::new();
     for (i, (layer, asset)) in assets.iter().enumerate() {
         monitor.advance(STAGE_FETCH, i as u64, Some(total));
         match get(state, asset, cancelled, &mut |_, _| {}) {
             Ok(f) => got.push((layer, f)),
-            Err(accessmod_fetch::Error::Absent(_)) if asset.optional => {
-                absent.push(asset.key.clone())
+            Err(accessmod_fetch::Error::Absent { status, .. }) if asset.optional => {
+                // Copernicus publishes no tile over open sea. A refusal (403)
+                // is no evidence of that.
+                if let Some(t) = dem_bounds.get(i).filter(|_| status != 403) {
+                    dem_sea.push([t.west, t.south, t.east, t.north]);
+                }
             }
             Err(e) => return Err(fetch_error(e)),
         }
@@ -683,6 +689,7 @@ fn build(
         crs: Crs::Auto,
         sources: Sources {
             dem: files("dem"),
+            dem_sea,
             land_cover: files("land_cover"),
             land_cover_worldcover: true,
             population: files("population"),

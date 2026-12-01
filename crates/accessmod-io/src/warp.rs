@@ -16,7 +16,7 @@
 use std::ffi::{CString, c_char, c_int};
 use std::path::{Path, PathBuf};
 
-use gdal::raster::{Buffer, GdalType};
+use gdal::raster::{Buffer, GdalType, RasterCreationOptions};
 use gdal::spatial_ref::{AxisMappingStrategy, CoordTransform, SpatialRef};
 use gdal::{Dataset, DriverManager};
 
@@ -401,6 +401,54 @@ fn warp_in_chunks<T: GdalType + Copy>(
     Ok(stats)
 }
 
+/// Cells of a constant tile, at most: 1° at 1 arc-second, several times.
+const CONSTANT_CELLS: f64 = (1u64 << 26) as f64;
+
+/// Write to `target` a tile of `value` over `extent` (west, south, east,
+/// north, in the CRS of `reference`), on the lattice of `reference`: what a
+/// product leaves out where it is constant (the sea of a DEM). Tiles of a
+/// product whose corners lie within a cell of round coordinates (Copernicus:
+/// half a cell off) abut on it.
+pub fn constant_tile(reference: &Path, extent: [f64; 4], value: f32, target: &Path) -> Result<()> {
+    let dataset = Dataset::open(reference).map_err(Error::gdal(reference))?;
+    let gt = dataset.geo_transform().map_err(Error::gdal(reference))?;
+    let srs = dataset.spatial_ref().map_err(Error::gdal(reference))?;
+    let [west, south, east, north] = extent;
+    // Cell of the lattice holding a coordinate; a hair more keeps one on a
+    // cell edge from falling into the cell before.
+    let cell = |v: f64, origin: f64, size: f64| ((v - origin) / size + 1e-6).floor();
+    let (c0, c1) = (cell(west, gt[0], gt[1]), cell(east, gt[0], gt[1]));
+    let (r0, r1) = (cell(north, gt[3], gt[5]), cell(south, gt[3], gt[5]));
+    let (cols, rows) = (c1 - c0, r1 - r0);
+    // Negated, so that NaN is refused too.
+    if !(cols >= 1.0 && rows >= 1.0 && cols * rows <= CONSTANT_CELLS) {
+        return Err(Error::invalid(format!(
+            "{extent:?}: not an extent on the lattice of {}",
+            reference.display()
+        )));
+    }
+    let (cols, rows) = (cols as usize, rows as usize);
+    let driver = DriverManager::get_driver_by_name("GTiff").map_err(Error::gdal(target))?;
+    let options = RasterCreationOptions::from_iter(["COMPRESS=DEFLATE", "TILED=YES"]);
+    let mut tile = driver
+        .create_with_band_type_with_options::<f32, _>(target, cols, rows, 1, &options)
+        .map_err(Error::gdal(target))?;
+    tile.set_geo_transform(&[
+        gt[0] + c0 * gt[1],
+        gt[1],
+        0.0,
+        gt[3] + r0 * gt[5],
+        0.0,
+        gt[5],
+    ])
+    .map_err(Error::gdal(target))?;
+    tile.set_spatial_ref(&srs).map_err(Error::gdal(target))?;
+    tile.rasterband(1)
+        .and_then(|mut band| band.fill(f64::from(value), None))
+        .map_err(Error::gdal(target))?;
+    tile.close().map_err(Error::gdal(target))
+}
+
 /// Sum of the sources over the footprint of `grid` (Float64, NoData left
 /// out), each source cell weighted by the exact fraction of it the grid
 /// covers: what a `Sum` warp should keep (contract 4). The grid outline is
@@ -620,6 +668,30 @@ fn warp_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_tiles_abut_on_tiles_half_a_cell_off() {
+        // Copernicus GLO-90 tile S28 E032, coarser: its neighbour E033 starts
+        // at the column where it ends.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cell = 1.0 / 12.0;
+        let (x0, y0) = (32.0 - cell / 2.0, -27.0 + cell / 2.0);
+        let land = dir.path().join("land.tif");
+        wgs84_tile(&land, x0, y0, cell, (12, 12), |_, _| 5.0);
+        for (extent, col, row) in [
+            ([33.0, -28.0, 34.0, -27.0], 12, 0),
+            ([31.0, -28.0, 32.0, -27.0], -12, 0),
+            ([33.0, -27.0, 34.0, -26.0], 12, -12),
+            ([32.0, -29.0, 33.0, -28.0], 0, 12),
+        ] {
+            let sea = dir.path().join("sea.tif");
+            constant_tile(&land, extent, 0.0, &sea).expect("tile");
+            let mosaic = Mosaic::open(&[land.clone(), sea]).expect("one lattice");
+            let tile = &mosaic.tiles[1];
+            assert_eq!((tile.col, tile.row), (col, row), "{extent:?}");
+            assert_eq!((tile.cols, tile.rows), (12, 12), "{extent:?}");
+        }
+    }
     use crate::grid::Extent;
 
     fn tmp() -> tempfile::TempDir {

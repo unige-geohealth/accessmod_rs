@@ -132,7 +132,10 @@ fn downloads_are_checked_retried_and_atomic() {
             &mut quiet,
         )
         .unwrap_err();
-    assert!(matches!(error, Error::Absent(_)), "{error}");
+    assert!(
+        matches!(error, Error::Absent { status: 404, .. }),
+        "{error}"
+    );
 
     let error = c
         .download(

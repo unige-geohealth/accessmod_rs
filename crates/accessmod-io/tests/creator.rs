@@ -41,6 +41,7 @@ fn recipe(buffer_m: f64, crs: Crs) -> Recipe {
         crs,
         sources: Sources {
             dem: vec![data("dem_west.tif"), data("dem_east.tif")],
+            dem_sea: vec![],
             land_cover: vec![data("worldcover.tif")],
             land_cover_worldcover: true,
             population: vec![data("worldpop.tif")],
@@ -506,6 +507,7 @@ fn projects_without_facilities_or_land_cover_say_what_they_lack() {
     let mut dem_only = recipe(0.0, Crs::Auto);
     dem_only.sources = Sources {
         dem: vec![data("dem_west.tif"), data("dem_east.tif")],
+        dem_sea: vec![],
         land_cover: vec![],
         land_cover_worldcover: true,
         population: vec![],
@@ -783,4 +785,72 @@ fn open_sea_without_land_cover_is_a_warning_not_a_missing_tile() {
     // The sea stays NoData in the merged land cover.
     assert_eq!(merged_at(&project, 31.615, 4.853), None);
     assert!(merged_at(&project, 31.6, 4.86).is_some());
+}
+
+/// The DEM product publishes no tile over open sea: that extent is sea at
+/// 0 m, with a warning; without it, a missing tile refuses the build.
+#[test]
+fn open_sea_without_a_dem_tile_is_at_zero() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let s = settings(64 << 20, 1);
+    let east = gdal::Dataset::open(data("dem_east.tif")).expect("open");
+    let gt = east.geo_transform().expect("geotransform");
+    let (cols, rows) = east.raster_size();
+    // The fixture tiles overlap (Copernicus' abut): the sea starts where
+    // the western one ends.
+    let west = gdal::Dataset::open(data("dem_west.tif")).expect("open");
+    let west_gt = west.geo_transform().expect("geotransform");
+    let edge = west_gt[0] + west.raster_size().0 as f64 * west_gt[1];
+    let extent = [
+        edge,
+        gt[3] + rows as f64 * gt[5],
+        gt[0] + cols as f64 * gt[1],
+        gt[3],
+    ];
+    let mut r = recipe(0.0, Crs::Auto);
+    r.sources.dem = vec![data("dem_west.tif")];
+    let error = creator::build(&r, &dir.path().join("missing"), &s, Monitor::QUIET)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("DEM") && error.contains("missing tiles"),
+        "{error}"
+    );
+
+    r.sources.dem_sea = vec![extent];
+    let (project, manifest) =
+        creator::build(&r, &dir.path().join("sea"), &s, Monitor::QUIET).expect("sea");
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|w| w.contains("no DEM tile is published")),
+        "{:?}",
+        manifest.warnings
+    );
+    // The same project as with a tile of zeros: no seam where tiles meet.
+    let dem = |p: &accessmod_io::project::Project| {
+        let d = p.datasets(Some(DataClass::Dem)).unwrap().remove(0);
+        read_valid(&p.root().join(d.file))
+    };
+    let mut zeros = recipe(0.0, Crs::Auto);
+    let beyond = (edge, -90.0, 180.0, 90.0);
+    zeros.sources.dem = vec![
+        data("dem_west.tif"),
+        patched(dir.path(), "dem_east.tif", beyond, 0.0),
+    ];
+    let (with_zeros, _) =
+        creator::build(&zeros, &dir.path().join("zeros"), &s, Monitor::QUIET).expect("zeros");
+    let (a, b) = (dem(&project), dem(&with_zeros));
+    assert!(a.contains(&Some(0.0)) && a == b);
+
+    // Hostile extents are refused, not computed.
+    for bad in [
+        [f64::NAN, 0.0, 1.0, 1.0],
+        [0.0, 0.0, 1e9, 1.0],
+        [1.0, 1.0, 0.0, 0.0],
+    ] {
+        r.sources.dem_sea = vec![bad];
+        assert!(creator::build(&r, &dir.path().join("bad"), &s, Monitor::QUIET).is_err());
+    }
 }

@@ -37,7 +37,7 @@ use crate::project::{ImportOptions, Project};
 use crate::projection::{self, Distortion, LonLatBounds};
 use crate::resources::ExecutionSettings;
 use crate::vector::{VectorLayer, centroid, extract, extract_all, parts_as_multi};
-use crate::warp::{Resample, source_total, warp_to_grid};
+use crate::warp::{Resample, constant_tile, source_total, warp_to_grid};
 
 pub use presets::Presets;
 
@@ -98,6 +98,11 @@ pub enum Crs {
 pub struct Sources {
     /// DEM tiles (one product, one lattice).
     pub dem: Vec<PathBuf>,
+    /// Extents (west, south, east, north, in the CRS of the DEM: degrees)
+    /// where the DEM product publishes no tile because there is no land:
+    /// open sea, at 0 m.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dem_sea: Vec<[f64; 4]>,
     /// Land cover tiles; none: no land cover (nothing to merge).
     #[serde(default)]
     pub land_cover: Vec<PathBuf>,
@@ -768,8 +773,38 @@ pub fn build(
         // Rasters.
         monitor.stage(STAGE_RASTERS);
         let threads = settings.threads;
+        let mut dem_tiles = recipe.sources.dem.clone();
+        let mut sea_tiles = Vec::new();
+        for (i, extent) in recipe.sources.dem_sea.iter().enumerate() {
+            let path = work(&format!("dem_sea_{i}.tif"));
+            constant_tile(&recipe.sources.dem[0], *extent, 0.0, &path)?;
+            sea_tiles.push(path);
+        }
+        dem_tiles.extend_from_slice(&sea_tiles);
+        if !sea_tiles.is_empty() {
+            let mask = work("sea.tif");
+            warp_to_grid::<f32>(
+                &sea_tiles,
+                &grid,
+                Resample::Nearest,
+                &mask,
+                -9999.0,
+                |v| v as f32,
+                threads,
+                cancelled,
+            )?;
+            let c = missing_inside(&mask, None, &grid, &traversable, cancelled)?;
+            let sea = c.inside - c.missing;
+            if sea > 0 {
+                warnings.push(format!(
+                    "{sea} of {} cells of the region are open sea, where no DEM tile is \
+                     published: elevation 0 m",
+                    c.inside
+                ));
+            }
+        }
         warp_to_grid::<f32>(
-            &recipe.sources.dem,
+            &dem_tiles,
             &grid,
             Resample::Bilinear,
             &work("dem.tif"),

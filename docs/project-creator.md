@@ -260,6 +260,9 @@ moves a buffer: a disputed line changes what is reported, not what is computable
   where the DEM on the grid is exactly 0 (Copernicus' sea level; bilinear keeps 0 away
   from the coast) is open sea: a warning with the count, the cells stay NoData, impassable
   but by a ferry burned over them. NoData over land still refuses the build.
+- And where Copernicus publishes no DEM tile, which it does over open sea only (Maputo + 10 km:
+  0.8 % of the cells): the extent of a tile not found (404, never a refusal, 403) is sea at
+  0 m, a warning with the count (`sources.dem_sea` of the recipe).
 - OSM features are deduplicated by `osm_id`. WorldPop country rasters must not overlap; this
   is checked, never assumed.
 
