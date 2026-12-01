@@ -332,9 +332,16 @@ pub fn boundary(iso3: &str, level: u8) -> Option<Asset> {
     })
 }
 
+/// Where geoBoundaries keeps geometries: snapshots on its site, or commits of
+/// its repository (metadata fetched before it moved).
+const BOUNDARY_HOMES: [&str; 2] = [
+    "https://www.geoboundaries.org/data/",
+    "https://github.com/wmgeolab/geoBoundaries/",
+];
+
 /// The geometry of a boundary from its metadata (`gjDownloadURL`, or
-/// `simplifiedGeometryGeoJSON` when `simplified`): pinned to a commit of
-/// the geoBoundaries repository.
+/// `simplifiedGeometryGeoJSON` when `simplified`): pinned to a snapshot or
+/// a commit of geoBoundaries.
 pub fn boundary_geometry(metadata: &serde_json::Value, simplified: bool) -> Option<Asset> {
     let field = if simplified {
         "simplifiedGeometryGeoJSON"
@@ -344,7 +351,7 @@ pub fn boundary_geometry(metadata: &serde_json::Value, simplified: bool) -> Opti
     let url = metadata.get(field)?.as_str()?;
     let id = metadata.get("boundaryID")?.as_str()?;
     let safe = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if !url.starts_with("https://github.com/wmgeolab/geoBoundaries/") || !safe(id) {
+    if !BOUNDARY_HOMES.iter().any(|home| url.starts_with(home)) || !safe(id) {
         return None;
     }
     let suffix = if simplified { "-simplified" } else { "" };
@@ -460,10 +467,36 @@ mod tests {
             assert!(boundary(bad, 1).is_none());
         }
         assert!(boundary("RWA", 6).is_none());
-        let metadata = serde_json::json!({"boundaryID": "RWA-ADM1-1", "gjDownloadURL": "https://github.com/wmgeolab/geoBoundaries/raw/9469f09/x.geojson"});
-        assert!(boundary_geometry(&metadata, false).is_some());
-        let hostile =
-            serde_json::json!({"boundaryID": "../x", "gjDownloadURL": "https://evil.example/x"});
-        assert!(boundary_geometry(&hostile, false).is_none());
+    }
+
+    #[test]
+    fn boundary_geometries_come_from_geoboundaries_only() {
+        let geometry = |id: &str, url: &str, simplified| {
+            let metadata = serde_json::json!({
+                "boundaryID": id,
+                "gjDownloadURL": url,
+                "simplifiedGeometryGeoJSON": url,
+            });
+            boundary_geometry(&metadata, simplified)
+        };
+        let snapshot =
+            "https://www.geoboundaries.org/data/snapshots/1c42/gbOpen/MOZ/ADM1/x.geojson";
+        let commit = "https://github.com/wmgeolab/geoBoundaries/raw/9469f09/x.geojson";
+        for url in [snapshot, commit] {
+            for simplified in [false, true] {
+                let asset = geometry("MOZ-ADM1-1", url, simplified).expect(url);
+                assert_eq!(asset.url, url);
+            }
+            assert!(geometry("../x", url, false).is_none());
+        }
+        for url in [
+            "https://evil.example/x",
+            "https://www.geoboundaries.org.evil.example/data/x",
+            "https://www.geoboundaries.org@evil.example/data/x",
+            "http://www.geoboundaries.org/data/x",
+            "https://github.com/evil/geoBoundaries/x",
+        ] {
+            assert!(geometry("MOZ-ADM1-1", url, false).is_none(), "{url}");
+        }
     }
 }
