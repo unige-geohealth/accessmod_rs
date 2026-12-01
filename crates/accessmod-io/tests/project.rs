@@ -1059,14 +1059,32 @@ fn dem_cannot_be_removed_and_others_can() {
     assert!(project.dataset(2).is_err());
 }
 
+/// Nothing else open in it, the directory of a removed project goes at
+/// once, on Windows too, and its path is free for another project.
+#[test]
+fn a_removed_project_leaves_no_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for _ in 0..2 {
+        let project = project_with_inputs(dir.path());
+        let root = project.root().to_path_buf();
+        project.remove().expect("remove");
+        assert!(!root.exists());
+        assert!(std::fs::read_dir(dir.path()).expect("list").all(|e| {
+            let name = e.expect("entry").file_name();
+            !name.to_string_lossy().contains(".removed-")
+        }));
+    }
+}
+
 #[test]
 fn removal_waits_for_activity_and_queued_runs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().join("p");
+    // Every handle is closed but the stale one: an open one keeps the
+    // directory on Windows.
     let project = project_with_inputs(dir.path());
     // An import or a run holds the project.
     let activity = project.activity().expect("activity");
-    let project = Project::open(&root).expect("open");
     assert!(project.remove().is_err());
     drop(activity);
     // A queued run too.
@@ -1074,7 +1092,6 @@ fn removal_waits_for_activity_and_queued_runs() {
     let run = project
         .start_run::<TravelTime>(&travel_time_job(), &[], false)
         .expect("queue");
-    let project = Project::open(&root).expect("open");
     assert!(project.remove().is_err());
     let project = Project::open(&root).expect("open");
     assert!(project.cancel_queued(run).expect("cancel"));
