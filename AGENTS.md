@@ -201,11 +201,11 @@ determinism, memory budget, cancellation and error messages included.
 | Residual population, band search, catchment polygon, removal (capacity analyses) | `accessmod_io::catchment` |
 | DEM grid (or the grid of another raster, `open_raster`, or of an extent on a lattice, `from_extent`), lattice alignment, map ↔ pixel coordinates | `accessmod_io::grid` |
 | Projections for a region (UTM, centred Transverse Mercator, Albers, LAEA) and their distance and area distortion over it (Tissot) | `accessmod_io::projection` |
-| Rasters from elsewhere onto a grid: reprojection and resampling (nearest, mode, bilinear, sum) of tiles, chunked mosaics without seams; source totals over a grid footprint (exact coverage) | `accessmod_io::warp` (`warp_to_grid`, `source_total`) |
+| Rasters from elsewhere onto a grid: reprojection and resampling (nearest, mode, bilinear, sum) of tiles, chunked mosaics without seams; source totals over a grid footprint (exact coverage); a constant tile where a product publishes none (sea) | `accessmod_io::warp` (`warp_to_grid`, `source_total`, `constant_tile`) |
 | A project from a region and local sources (recipe, presets, merge, manifest) | `accessmod_io::creator` |
 | Job files, path resolution, schema version, input checks | `accessmod_io::job` |
 | Memory plan and execution settings | `accessmod_io::resources` |
-| Staging directory, GeoTIFF blocks, CSV, `finish` | `accessmod_io::output` |
+| Staging directory, work directories next to a project (`WorkDir`, purged at startup when a process was killed), GeoTIFF blocks, CSV, `finish` | `accessmod_io::output` |
 | Raster overviews in an external `.ovr`, statistics (range, histogram, classes) | `accessmod_io::preview` |
 | Map previews: raster tiles in Web Mercator (PNG, through the overviews), GeoJSON in WGS 84, values at a point (`PointSampler`), bounds | `accessmod_io::tiles` |
 | RFC 4180 CSV reading (quoted fields, bounded records) | `accessmod_io::output::read_csv` |
