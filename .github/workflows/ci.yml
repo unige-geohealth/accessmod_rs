@@ -1,6 +1,6 @@
 # Test and quality on every push and pull request: the Rust gate on Linux
 # (system GDAL), the tests on macOS with the bundled GDAL of the release
-# archives, the front-end gate and the end-to-end tests. No packages:
+# archives, the project tests on Windows, the front-end gate and the end-to-end tests. No packages:
 # releases are built from tags (docs/distribution.md).
 name: ci
 
@@ -53,6 +53,18 @@ jobs:
           touch "binaries/accessmod-$(rustc -vV | sed -n 's/^host: //p')"
           cargo fmt --check
           cargo clippy --locked -- -D warnings
+
+  # Project files on Windows, where an open file blocks renames and removals.
+  rust-windows:
+    name: Project tests, bundled GDAL (Windows)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      # PROJ builds proj.db with the sqlite3 command; Windows runners lack it.
+      - run: choco install sqlite -y --no-progress
+      - run: cargo test -q -p accessmod-io --features bundled --test project
 
   web:
     name: Front end and end-to-end

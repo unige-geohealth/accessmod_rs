@@ -1077,7 +1077,10 @@ fn removal_waits_for_activity_and_queued_runs() {
     // A handle opened before the removal can no longer import or queue.
     let stale = Project::open(&root).expect("open");
     project.remove().expect("remove");
-    assert!(!root.exists());
+    // Gone although the stale handle keeps its database open: on Windows
+    // the directory stays until that handle is closed.
+    assert!(!accessmod_io::project::is_project(&root));
+    assert!(Project::open(&root).is_err());
     assert!(sibling.join("keep").exists());
     assert!(stale.activity().is_err());
     assert!(
@@ -1085,11 +1088,42 @@ fn removal_waits_for_activity_and_queued_runs() {
             .start_run::<TravelTime>(&travel_time_job(), &[], false)
             .is_err()
     );
+    drop(stale);
     accessmod_io::project::purge_removed(dir.path());
+    assert!(!root.exists());
+    assert!(sibling.join("keep").exists());
     assert!(std::fs::read_dir(dir.path()).expect("list").all(|e| {
         let name = e.expect("entry").file_name();
         !name.to_string_lossy().starts_with("p.removed-")
     }));
+}
+
+/// A removal whose directory cannot be renamed (as on Windows with a file
+/// open in it) is done all the same; the next start deletes the files.
+#[cfg(unix)]
+#[test]
+fn removal_is_done_when_the_directory_cannot_be_renamed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let root = project.root().to_path_buf();
+    let mode = |m| {
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(m)).expect("chmod");
+    };
+    mode(0o555);
+    let removed = project.remove();
+    mode(0o755);
+    removed.expect("remove");
+    // Left in place, but no project any more.
+    assert!(root.exists());
+    assert!(!accessmod_io::project::is_project(&root));
+    assert!(Project::open(&root).is_err());
+    accessmod_io::project::purge_removed(dir.path());
+    assert!(!root.exists());
+    // Made again at the same path.
+    let again = project_with_inputs(dir.path());
+    assert_eq!(again.root(), root);
+    assert!(again.activity().is_ok());
 }
 
 #[test]

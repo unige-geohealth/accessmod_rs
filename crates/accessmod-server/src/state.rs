@@ -136,7 +136,7 @@ impl AppState {
     pub fn project_dir(&self, slug: &str) -> ApiResult<PathBuf> {
         check_slug(slug)?;
         let dir = self.projects_dir().join(slug);
-        if dir.join(accessmod_io::project::DB_FILE).is_file() {
+        if accessmod_io::project::is_project(&dir) {
             Ok(dir)
         } else {
             Err(ApiError::NotFound(format!("no project {slug:?}")))
@@ -230,6 +230,8 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let projects = self.projects_dir();
         let root = projects.join(DEMO_SLUG);
+        // Files of a demo removed before, if any is left there.
+        accessmod_io::project::clear_removed(&root);
         let current = if root.exists() {
             let project = Project::open(&root)?;
             if !project.info()?.demo {
@@ -375,7 +377,7 @@ fn project_slugs(projects: &Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().join(accessmod_io::project::DB_FILE).is_file())
+        .filter(|e| accessmod_io::project::is_project(&e.path()))
         .filter_map(|e| e.file_name().into_string().ok())
         .filter(|s| check_slug(s).is_ok())
         .collect();

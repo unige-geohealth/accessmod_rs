@@ -62,6 +62,18 @@ pub const LOCK_FILE: &str = ".lock";
 const DELETING: &str = ".deleting";
 /// Mark of a project directory renamed by [`Project::remove`].
 const REMOVED: &str = ".removed-";
+/// File that marks a project as removed, while its directory cannot be renamed
+/// (Windows refuses as long as a file in it is open).
+const REMOVED_FILE: &str = ".removed";
+/// Attempts to rename the directory of a removed project, and the pause
+/// between them: requests keep its files open for a moment.
+const RENAME_ATTEMPTS: u32 = 20;
+const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Whether the directory `root` holds a project (not a removed one).
+pub fn is_project(root: &Path) -> bool {
+    root.join(DB_FILE).is_file() && !root.join(REMOVED_FILE).exists()
+}
 
 /// A new name next to `root` for a project being removed.
 fn removed_path(root: &Path) -> PathBuf {
@@ -81,8 +93,30 @@ pub fn purge_removed(projects: &Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
         if name.contains(REMOVED) || name.starts_with(".import-") {
-            let _ = std::fs::remove_dir_all(entry.path());
+            let _ = std::fs::remove_dir_all(path);
+        } else {
+            clear_removed(&path);
+        }
+    }
+}
+
+/// Free `root` from what a removed project left there, if any: renamed
+/// aside first, since the mark must not be deleted before the database.
+pub fn clear_removed(root: &Path) {
+    if !root.join(REMOVED_FILE).is_file() {
+        return;
+    }
+    let aside = removed_path(root);
+    for attempt in 1..=RENAME_ATTEMPTS {
+        match std::fs::rename(root, &aside) {
+            Ok(()) => {
+                let _ = std::fs::remove_dir_all(&aside);
+                return;
+            }
+            Err(_) if attempt < RENAME_ATTEMPTS => std::thread::sleep(RENAME_PAUSE),
+            Err(_) => {}
         }
     }
 }
@@ -471,7 +505,7 @@ impl Project {
     /// removed, even when the removal ended while this call waited.
     pub fn activity(&self) -> Result<Activity> {
         let path = self.root.join(LOCK_FILE);
-        if !self.db_path.is_file() {
+        if !is_project(&self.root) {
             return Err(Error::invalid("the project was removed"));
         }
         let file = std::fs::OpenOptions::new()
@@ -482,7 +516,7 @@ impl Project {
             .map_err(Error::file(&path))?;
         file.lock_shared().map_err(Error::file(&path))?;
         // A removal may have ended while this call waited for the lock.
-        if !self.db_path.is_file() {
+        if !is_project(&self.root) {
             return Err(Error::invalid("the project was removed"));
         }
         Ok(Activity(file))
@@ -491,9 +525,9 @@ impl Project {
     /// Open the project in `root`.
     pub fn open(root: &Path) -> Result<Self> {
         let db_path = root.join(DB_FILE);
-        if !db_path.is_file() {
+        if !is_project(root) {
             return Err(Error::invalid(format!(
-                "{} is not a project (no {DB_FILE})",
+                "{} is not a project (no {DB_FILE}, or removed)",
                 root.display()
             )));
         }
@@ -682,10 +716,10 @@ impl Project {
 
     /// Remove the project and every file in it. Refused while a process
     /// imports or runs in it ([`Project::activity`]) or a run is queued.
-    /// The directory is first renamed aside, to a new
-    /// `<root>.removed-<id>` that is not a project: from then on the
-    /// removal is done. Its files are deleted next; what a failure leaves
-    /// is deleted by [`purge_removed`].
+    /// It is first marked as removed ([`is_project`]): from then on the
+    /// removal is done. The directory is then renamed aside, to a new
+    /// `<root>.removed-<id>`, and its files deleted; what a failure leaves
+    /// (files still open, on Windows) is deleted by [`purge_removed`].
     pub fn remove(self) -> Result<()> {
         self.remove_instance(None)
     }
@@ -738,15 +772,14 @@ impl Project {
             ));
         }
         let Self { root, db, .. } = self;
+        let mark = root.join(REMOVED_FILE);
+        std::fs::File::create(&mark).map_err(Error::file(&mark))?;
+        // The project is gone; a failure from here leaves files for
+        // `purge_removed`. Windows renames no directory with a file open in
+        // it: the database and the lock file are closed before.
         drop(db);
-        let aside = removed_path(&root);
-        if aside.exists() {
-            return Err(Error::invalid(format!("{} exists", aside.display())));
-        }
-        std::fs::rename(&root, &aside).map_err(Error::file(&root))?;
         drop(file);
-        // The project is gone; a failure here leaves files for `purge_removed`.
-        let _ = std::fs::remove_dir_all(&aside);
+        clear_removed(&root);
         Ok(())
     }
 
