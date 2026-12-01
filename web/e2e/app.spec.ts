@@ -31,6 +31,11 @@ test("the demo project opens first and is built again from the toolbox", async (
 
   // ERDAS Imagine rasters and XLSX tables are uploads like any other.
   await panel(page, "Import").click();
+  // Data classes are grouped by type.
+  await page.getByLabel("Select data class", { exact: true }).click();
+  for (const name of ["Raster", "Vector", "Table"]) await expect(page.getByRole("group", { name, exact: true })).toBeAttached();
+  await shot(page, "data-import-classes");
+  await page.keyboard.press("Escape");
   await choose(page, "Select data class", "population");
   await page.getByLabel("Add short tags").fill("again");
   await page.locator("input[type=file]").setInputFiles(`${demo}rPopulation__start.img`);

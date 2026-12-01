@@ -124,6 +124,17 @@ export const KIND_KEYS: Record<Kind | "job", Key> = {
   job: "data.kind_job",
 };
 
+/** Order of the kinds in Data › Import. */
+const IMPORT_KINDS: readonly Kind[] = ["raster", "vector", "table", "config"];
+
+/** Data classes a file can be imported as, by kind (AM5 Data › Import); kinds without one are left out. */
+export function importOptions(t: (key: Key) => string): { label: string; options: { value: Api.DataClass; label: string }[] }[] {
+  return IMPORT_KINDS.map((kind) => ({
+    label: t(KIND_KEYS[kind]),
+    options: CLASSES.filter((c) => c.importable && c.kind === kind).map((c) => ({ value: c.class, label: classLabel(t, c.class) })),
+  })).filter((group) => group.options.length > 0);
+}
+
 /** How a row takes part in the run of the filter. */
 export type Role = "input" | "output" | "job";
 

@@ -2,7 +2,7 @@ import { type KeyboardEvent, useId, useState, type ReactNode } from "react";
 import { Checkbox } from "#ui/components/ui/checkbox";
 import { Input } from "#ui/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "#ui/components/ui/radio-group";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "#ui/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "#ui/components/ui/select";
 import { type Key, T, useI18n } from "#ui/i18n";
 import { cn } from "#ui/lib/utils";
 
@@ -47,6 +47,14 @@ export function Field({
 }
 
 export type Option = { value: string; label: string };
+/** Options under a title, e.g. data classes by type. */
+export type OptionGroup = { label: string; options: Option[] };
+
+const selectItem = (o: Option) => (
+  <SelectItem key={o.value} value={o.value}>
+    {o.label}
+  </SelectItem>
+);
 
 /** Data selectors read "(r) population [demo patients]": type, class, tags. */
 export function dataLabel(type: "r" | "v" | "t", cls: string, tags: string) {
@@ -62,7 +70,7 @@ export function SelectField({
   placeholder = "placeholder_enter_value",
 }: {
   label: Key;
-  options: Option[];
+  options: readonly (Option | OptionGroup)[];
   value?: string;
   onChange?: (v: string) => void;
   indent?: boolean;
@@ -77,11 +85,16 @@ export function SelectField({
           <SelectValue placeholder={options.length ? t(placeholder) : t("no_data")} />
         </SelectTrigger>
         <SelectContent>
-          {options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
+          {options.map((o) =>
+            "options" in o ? (
+              <SelectGroup key={o.label}>
+                <SelectLabel className="font-bold">{o.label}</SelectLabel>
+                {o.options.map(selectItem)}
+              </SelectGroup>
+            ) : (
+              selectItem(o)
+            ),
+          )}
         </SelectContent>
       </Select>
     </Field>

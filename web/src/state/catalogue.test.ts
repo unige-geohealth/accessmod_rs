@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "../generated/types";
-import { classLabel, plannedOutputs, tagSuggestions, datasetIds, datasetOptions, fieldClasses, filterFromQuery, jobRow, pairedTable, filterToQuery, kindOf, matches, normalizeTags, runRoles, toRow } from "./catalogue";
+import { classLabel, plannedOutputs, tagSuggestions, datasetIds, datasetOptions, fieldClasses, filterFromQuery, importOptions, jobRow, pairedTable, filterToQuery, kindOf, matches, normalizeTags, runRoles, toRow } from "./catalogue";
 
 const dataset = (id: number, cls: Api.DataClass, tags: string[]) => ({ id, class: cls, tags }) as Api.Dataset;
 const t = (key: string) => key;
 
 describe("catalogue", () => {
+  it("groups the classes to import by kind", () => {
+    const groups = importOptions(t as never);
+    expect(groups.map((g) => g.label)).toEqual(["data_raster", "data_vector", "data_table"]);
+    for (const [group, prefix] of [[0, "r"], [1, "v"], [2, "t"]] as const) {
+      const classes = groups[group]?.options.map((o) => o.value) ?? [];
+      expect(classes).not.toHaveLength(0);
+      expect(classes.every((c) => c.startsWith(prefix))).toBe(true);
+    }
+    const all = groups.flatMap((g) => g.options.map((o) => o.value));
+    expect(all).toContain("rDem");
+    expect(all).not.toContain("rTravelTime");
+  });
+
   it("normalises tags as the server does", () => {
     expect(normalizeTags("travel_time Santé  santé")).toEqual(["travel", "time", "Sante", "sante"]);
     expect(normalizeTags("Straße œuvre")).toEqual(["Strasse", "oeuvre"]);

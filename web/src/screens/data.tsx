@@ -19,12 +19,12 @@ import type { Api } from "../generated/types";
 import { useBatch } from "../state/batch";
 import {
   ACCEPT,
-  CLASSES,
   classLabel,
   type DataFilter,
   type DataRow,
   filterFromQuery,
   filterToQuery,
+  importOptions,
   jobRow,
   kindOf,
   matches,
@@ -156,7 +156,7 @@ function ImportPanel({ project }: { project: string }) {
   const { state, start } = useTransfer();
   const tags = normalizeTags(tagText);
   const ready = cls !== undefined && tags.length > 0 && !busy(state);
-  const options = CLASSES.filter((c) => c.importable).map((c) => ({ value: c.class, label: classLabel(t, c.class) }));
+  const options = importOptions(t);
 
   const importFiles = (files: File[]) => {
     if (cls === undefined) return;
