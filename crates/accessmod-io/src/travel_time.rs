@@ -17,7 +17,7 @@ use crate::grid::GridSpec;
 use crate::inputs::{InputSummary, load_inputs};
 use crate::job::{
     FacilityIssues, FacilitySource, MethodName, ScenarioEntry, TravelTimeJob, check_files,
-    scenario_table,
+    scenario_table, write_scenario,
 };
 use crate::output::{self, Staging};
 use crate::raster::{CHUNK_COLS, STRIP_ROWS, open_class_raster};
@@ -522,6 +522,7 @@ pub fn run(
         shared_cells: &stats.shared_cells,
     };
     output::write_json(&staging.path().join("nearest_facility.json"), &table)?;
+    write_scenario(&staging.path().join(output::SCENARIO_FILE), &job.scenario)?;
 
     let mut warnings = prepared.warnings.clone();
     for (ordinal, kept) in &stats.shared_cells {
@@ -610,6 +611,10 @@ impl Analysis for TravelTime {
         Output {
             file: "nearest_facility.json",
             class: None,
+        },
+        Output {
+            file: output::SCENARIO_FILE,
+            class: Some(DataClass::ScenarioProcessed),
         },
     ];
     type Job = TravelTimeJob;

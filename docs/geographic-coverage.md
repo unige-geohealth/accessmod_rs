@@ -57,7 +57,7 @@ order limit), population within the limit, band correlation, catchment
 travel time, population of the catchment, capacity realised and residual,
 population not covered (clamped at 0; AccessMod 5 rounds it to 6
 decimals), residual population before and after the facility, cumulated
-covered percent, case), `population_residual.tif`, `catchments.fgb`,
+covered percent, case), `scenario.csv`, `population_residual.tif`, `catchments.fgb`,
 `population_on_barriers.tif` (option), `zonal_coverage.csv` (with
 `zones`: per zone population, population on barriers, population covered
 and percent, by zone identifier), `job.resolved.json`, `run.json` (totals:

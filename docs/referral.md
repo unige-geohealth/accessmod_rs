@@ -69,7 +69,7 @@ method, neighbourhood and limit as for travel time, plus
 
 Outputs: `referral.csv` (`origin_id,destination_id,time_s,distance_m`, one
 row per pair in origin then destination order, empty fields when
-unreachable), `nearest_by_time.csv`, `nearest_by_distance.csv`, `run.json`,
+unreachable), `nearest_by_time.csv`, `nearest_by_distance.csv`, `scenario.csv`, `run.json`,
 `job.resolved.json`.
 
 Decisions:

@@ -14,7 +14,7 @@ use accessmod_io::job::{
     FacilityId, FacilityIssues, FacilitySource, MethodName, OutputOptions, SCHEMA_VERSION,
     ScenarioEntry, TravelTimeJob,
 };
-use accessmod_io::output::{FLOAT_NODATA, NEAREST_FILE, TRAVEL_TIME_FILE};
+use accessmod_io::output::{FLOAT_NODATA, NEAREST_FILE, SCENARIO_FILE, TRAVEL_TIME_FILE};
 use accessmod_io::travel_time::{TravelTime, prepare, run};
 use gdal::vector::{FieldValue, OGRFieldType};
 
@@ -181,6 +181,7 @@ fn outputs_do_not_depend_on_memory_or_threads() {
         "path_distance_m.tif",
         "direction.tif",
         "nearest_facility.json",
+        SCENARIO_FILE,
     ] {
         let bytes_a = std::fs::read(out_a.join(name)).expect("read a");
         let bytes_b = std::fs::read(out_b.join(name)).expect("read b");

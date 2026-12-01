@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::output;
+use crate::output::{self, CsvWriter, csv_field};
 
 /// Current job schema version.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -334,9 +334,49 @@ pub fn scenario_table(scenario: &[ScenarioEntry]) -> (BTreeMap<i64, u16>, Vec<Ce
     (slots, table)
 }
 
+/// Write `scenario` to `path` as a scenario table (columns `class`,
+/// `label`, `speed` in km/h and `mode`, as AccessMod 5 spells them): every
+/// entry in its order, classes at 0 km/h too.
+pub fn write_scenario(path: &Path, scenario: &[ScenarioEntry]) -> Result<()> {
+    let mut csv = CsvWriter::create(path, "class,label,speed,mode")?;
+    for entry in scenario {
+        csv.record(&[
+            entry.class.to_string(),
+            csv_field(&serde_json::json!(entry.label)),
+            csv_field(&serde_json::json!(entry.speed_kmh)),
+            csv_field(&serde_json::json!(entry.mode)).to_uppercase(),
+        ])?;
+    }
+    csv.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenarios_are_written_whole_as_tables() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("scenario.csv");
+        let entry = |class, mode, speed_kmh, label: Option<&str>| ScenarioEntry {
+            class,
+            mode,
+            speed_kmh,
+            label: label.map(str::to_owned),
+        };
+        write_scenario(
+            &path,
+            &[
+                entry(1002, TransportMode::Motorized, 62.5, Some("road, main")),
+                entry(3, TransportMode::Walking, 0.0, None),
+            ],
+        )
+        .expect("write");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "class,label,speed,mode\n1002,\"road, main\",62.5,MOTORIZED\n3,,0.0,WALKING\n"
+        );
+    }
 
     const MINIMAL: &str = r#"{
         "schema_version": 1,

@@ -37,7 +37,7 @@ use crate::grid::GridSpec;
 use crate::inputs::InputSummary;
 use crate::job::{
     FacilityIssues, FacilitySource, JobFile, MethodName, ScenarioEntry, check_common, check_files,
-    scenario_table,
+    scenario_table, write_scenario,
 };
 use crate::output::{self, BLOCK, CsvWriter, FLOAT_NODATA, GeoTiff, Staging, csv_field};
 use crate::raster::{AlignedBand, for_each_block, for_each_window, open_aligned_raster};
@@ -847,6 +847,7 @@ pub fn run(
     )?;
     tif.close()?;
     write_capacity_table(&staging.path().join(CAPACITY_FILE), &job, &rows)?;
+    write_scenario(&staging.path().join(output::SCENARIO_FILE), &job.scenario)?;
     durations_s.insert("write_outputs", started.elapsed().as_secs_f64());
 
     let summary = CoverageSummary {
@@ -977,6 +978,10 @@ impl Analysis for GeographicCoverage {
         Output {
             file: ZONES_FILE,
             class: Some(DataClass::ZonalCoverage),
+        },
+        Output {
+            file: output::SCENARIO_FILE,
+            class: Some(DataClass::ScenarioProcessed),
         },
     ];
     type Job = CoverageJob;

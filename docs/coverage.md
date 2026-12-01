@@ -19,7 +19,7 @@ _Last updated: 2026-11-23 (6.0.0-alpha.5)._
 | --- | --- | --- | --- |
 | **Accessibility**: travel time to/from facilities | `amAnalysisTravelTime.R` | ✅ `travel-time run`; matches AM5 to 1e-15 (anisotropic) and 2⁻²⁴ (isotropic) on the demo project | ✅ Analysis › Accessibility |
 | Isotropic / anisotropic, from / towards facilities, knight's move | idem | ✅ | ✅ |
-| Walking (Tobler), bicycling (LUT), motorized | `mobility.h` | ✅ bicycle LUT bit-identical | ✅ scenario table, editable |
+| Walking (Tobler), bicycling (LUT), motorized | `mobility.h` | ✅ bicycle LUT bit-identical | ✅ scenario table, editable; the processed scenario is an output of each travel analysis (`tScenarioOut`, `scenario.csv`, with the run's tags), offered as a scenario table |
 | Maximum travel time | idem | ✅ `limit_s` (seconds) | ✅ minutes |
 | Nearest facility (cost allocation) | idem | ✅ `nearest_facility.tif` + ID table | ✅ outputs |
 | Output in minutes, rounding, min travel time, timeout value | `amCleanTravelTime` | 🗓 compatibility export; canonical output stays in seconds | 🗓 |

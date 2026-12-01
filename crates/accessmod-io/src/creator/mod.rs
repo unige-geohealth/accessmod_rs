@@ -31,7 +31,8 @@ use crate::analysis::Monitor;
 use crate::class::DataClass;
 use crate::error::{Error, Result};
 use crate::grid::{Extent, GridSpec};
-use crate::output::{CsvWriter, FLOAT_NODATA, csv_field};
+use crate::job::{ScenarioEntry, write_scenario};
+use crate::output::FLOAT_NODATA;
 use crate::project::{ImportOptions, Project};
 use crate::projection::{self, Distortion, LonLatBounds};
 use crate::resources::ExecutionSettings;
@@ -1348,60 +1349,68 @@ pub fn build(
                     ("bicycle", |r| r.bicycle),
                     ("motorized", |r| r.motorized),
                 ];
-                let scenarios: Option<Vec<(&str, Vec<serde_json::Value>)>> = match (
-                    &merged,
-                    recipe.sources.land_cover_worldcover,
-                ) {
-                    (Some(merged), true) => {
-                        let present: Option<Vec<i64>> = match &merged.summary {
-                            crate::project::Summary::Raster(p) => p
-                                .stats
-                                .values
-                                .as_ref()
-                                .map(|v| v.iter().map(|c| c.value).collect()),
-                            _ => None,
-                        };
-                        let holds =
-                            |class: i64| present.as_ref().is_none_or(|p| p.contains(&class));
-                        let classes: Vec<serde_json::Value> = presets
-                            .land_cover
-                            .classes
-                            .iter()
-                            .filter(|c| holds(c.value))
-                            .map(|c| serde_json::json!({"class": c.value, "mode": c.mode, "speed_kmh": c.speed_kmh, "label": c.label}))
-                            .collect();
-                        Some(
-                            profiles
+                let scenarios: Option<Vec<(&str, Vec<ScenarioEntry>)>> =
+                    match (&merged, recipe.sources.land_cover_worldcover) {
+                        (Some(merged), true) => {
+                            let present: Option<Vec<i64>> = match &merged.summary {
+                                crate::project::Summary::Raster(p) => p
+                                    .stats
+                                    .values
+                                    .as_ref()
+                                    .map(|v| v.iter().map(|c| c.value).collect()),
+                                _ => None,
+                            };
+                            let holds =
+                                |class: i64| present.as_ref().is_none_or(|p| p.contains(&class));
+                            let classes: Vec<ScenarioEntry> = presets
+                                .land_cover
+                                .classes
                                 .iter()
-                                .map(|&(name, pick)| {
-                                    let mut scenario = classes.clone();
-                                    if roads.is_some() {
-                                        scenario.extend(
-                                            presets
-                                                .roads
-                                                .rules
-                                                .iter()
-                                                .filter(|r| holds(r.class + 1000))
-                                                .map(|r| {
-                                                    let t = pick(r);
-                                                    serde_json::json!({"class": r.class + 1000, "mode": t.mode, "speed_kmh": t.speed_kmh, "label": r.label})
-                                                }),
-                                        );
-                                    }
-                                    (name, scenario)
+                                .filter(|c| holds(c.value))
+                                .map(|c| ScenarioEntry {
+                                    class: c.value,
+                                    mode: c.mode,
+                                    speed_kmh: c.speed_kmh,
+                                    label: Some(c.label.clone()),
                                 })
-                                .collect(),
-                        )
-                    }
-                    (Some(_), false) => {
-                        not_ready.push(
+                                .collect();
+                            Some(
+                                profiles
+                                    .iter()
+                                    .map(|&(name, pick)| {
+                                        let mut scenario = classes.clone();
+                                        if roads.is_some() {
+                                            scenario.extend(
+                                                presets
+                                                    .roads
+                                                    .rules
+                                                    .iter()
+                                                    .filter(|r| holds(r.class + 1000))
+                                                    .map(|r| {
+                                                        let t = pick(r);
+                                                        ScenarioEntry {
+                                                            class: r.class + 1000,
+                                                            mode: t.mode,
+                                                            speed_kmh: t.speed_kmh,
+                                                            label: Some(r.label.clone()),
+                                                        }
+                                                    }),
+                                            );
+                                        }
+                                        (name, scenario)
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        (Some(_), false) => {
+                            not_ready.push(
                             "your land cover's classes need a scenario (Analysis › Accessibility)"
                                 .to_owned(),
                         );
-                        None
-                    }
-                    (None, _) => None,
-                };
+                            None
+                        }
+                        (None, _) => None,
+                    };
                 // The scenarios as tables, to load in Analysis › Accessibility.
                 let scenario_tables = scenarios.is_some() && recipe.default_scenarios;
                 if recipe.default_scenarios && scenarios.is_none() {
@@ -1412,16 +1421,7 @@ pub fn build(
                 if let (Some(scenarios), true) = (&scenarios, scenario_tables) {
                     for (name, scenario) in scenarios {
                         let path = work(&format!("scenario_{name}.csv"));
-                        let mut csv = CsvWriter::create(&path, "class,label,speed,mode")?;
-                        for e in scenario {
-                            csv.record(&[
-                                csv_field(&e["class"]),
-                                csv_field(&e["label"]),
-                                csv_field(&e["speed_kmh"]),
-                                e["mode"].as_str().unwrap_or_default().to_uppercase(),
-                            ])?;
-                        }
-                        csv.finish()?;
+                        write_scenario(&path, scenario)?;
                         import(&path, DataClass::Scenario, &["creator", name])?;
                     }
                 }

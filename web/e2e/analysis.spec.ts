@@ -150,7 +150,10 @@ test("geographic coverage: capacity, zones, run", async ({ page }) => {
 
 test("referral: From and To groups, closest pair, run", async ({ page }) => {
   await page.goto(`/#/${project}/analysis/referral`);
+  // The scenario the accessibility run processed was saved with its outputs.
+  await choose(page, "Select scenario table (table)", "(t) scenario processed [e2e]");
   await page.getByRole("button", { name: "Import content from the selected scenario table" }).click();
+  await expect(page.locator(".tabulator-row", { hasText: "1001" }).first()).toContainText("80");
   const tables = page.locator(".tabulator", { hasText: "amOnBarrier" });
   await expect(tables).toHaveCount(2);
   // To: three facilities only.

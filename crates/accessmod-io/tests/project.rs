@@ -397,6 +397,10 @@ fn run_registers_outputs_as_datasets() {
                 DataClass::CostAllocation,
                 "runs/1/nearest_facility.tif".to_owned()
             ),
+            (
+                DataClass::ScenarioProcessed,
+                "runs/1/scenario.csv".to_owned()
+            ),
         ]
     );
     // The output is the CLI's: same file a plain run writes.

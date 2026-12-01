@@ -53,6 +53,7 @@ describe("catalogue", () => {
     expect(plannedOutputs("travel-time", ["a", "b"], list).map((o) => [o.class, o.existing?.id])).toEqual([
       ["rTravelTime", 1],
       ["rNearest", undefined],
+      ["tScenarioOut", undefined],
     ]);
     expect(plannedOutputs("travel-time", [], list)).toEqual([]);
     expect(plannedOutputs("nope", ["a"], list)).toEqual([]);
@@ -63,11 +64,13 @@ describe("catalogue", () => {
       ({ id, status, analysis, tags, kind: "analysis", job: {}, output_dir: "", started: 0, datasets: [], inputs: [] }) as Api.RunRecord;
     const runs = [job(4, "queued", "travel-time", ["a"]), job(5, "done", "travel-time", ["b"]), job(6, "running", "travel-time", ["b"])];
     const reserved = (tags: string[]) => plannedOutputs("travel-time", tags, [], runs).map((o) => o.reservedBy);
-    expect(reserved(["a"])).toEqual([4, 4]);
-    expect(reserved(["b"])).toEqual([6, 6]);
-    expect(reserved(["c"])).toEqual([undefined, undefined]);
+    expect(reserved(["a"])).toEqual([4, 4, 4]);
+    expect(reserved(["b"])).toEqual([6, 6, 6]);
+    expect(reserved(["c"])).toEqual([undefined, undefined, undefined]);
     // Another analysis writing other classes does not reserve them.
-    expect(plannedOutputs("travel-time", ["z"], [], [job(7, "queued", "zonal-statistics", ["z"])]).map((o) => o.reservedBy)).toEqual([undefined, undefined]);
+    expect(plannedOutputs("travel-time", ["z"], [], [job(7, "queued", "zonal-statistics", ["z"])]).map((o) => o.reservedBy)).toEqual([undefined, undefined, undefined]);
+    // Every analysis of travel writes its scenario: the same tags collide.
+    expect(plannedOutputs("travel-time", ["z"], [], [job(8, "queued", "referral", ["z"])]).map((o) => o.reservedBy)).toEqual([undefined, undefined, 8]);
   });
 
   it("suggests the tag sets of the analysis, newest first, and the next free number", () => {

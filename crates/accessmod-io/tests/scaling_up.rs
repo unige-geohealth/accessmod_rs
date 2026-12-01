@@ -222,6 +222,7 @@ fn outputs_do_not_depend_on_memory() {
     let out_b = run_job::<ScalingUp>(with_dir("b"), &settings(4 << 30, 4)).expect("run b");
     for name in [
         CAPACITY_FILE,
+        accessmod_io::output::SCENARIO_FILE,
         RESIDUAL_FILE,
         CATCHMENTS_FILE,
         FACILITIES_FILE,

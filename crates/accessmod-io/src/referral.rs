@@ -24,7 +24,7 @@ use crate::grid::GridSpec;
 use crate::inputs::InputSummary;
 use crate::job::{
     FacilityIssues, FacilitySource, JobFile, MethodName, ScenarioEntry, check_common, check_files,
-    scenario_table,
+    scenario_table, write_scenario,
 };
 use crate::output::{self, CsvWriter, Staging, csv_field};
 use crate::report::{Deviation, Execution, Fingerprint, GridReport, Report, Warning, fingerprints};
@@ -403,6 +403,7 @@ pub fn run(
     monitor.stage("write_outputs");
     let started = Instant::now();
     let dir = staging.path();
+    write_scenario(&dir.join(output::SCENARIO_FILE), &job.scenario)?;
     let pairs_csv = |name: &str| {
         CsvWriter::create(
             &dir.join(name),
@@ -597,6 +598,10 @@ impl Analysis for Referral {
         Output {
             file: "nearest_by_distance.csv",
             class: Some(DataClass::ReferralNearestDistance),
+        },
+        Output {
+            file: output::SCENARIO_FILE,
+            class: Some(DataClass::ScenarioProcessed),
         },
     ];
     type Job = ReferralJob;

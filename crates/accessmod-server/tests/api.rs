@@ -379,7 +379,7 @@ async fn project_import_validate_and_run_with_events() {
     assert_eq!(finished.status.name(), "done", "{:?}", finished.error);
     assert!(stages.iter().any(|s| s == "solve"), "{stages:?}");
     assert_eq!(states, ["queued", "running", "done"], "events in order");
-    assert_eq!(finished.datasets.len(), 2);
+    assert_eq!(finished.datasets.len(), 3);
 
     let (_, record) = s
         .call("GET", &format!("/api/projects/{slug}/runs/{id}"), None)

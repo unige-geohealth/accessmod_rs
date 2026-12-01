@@ -23,7 +23,7 @@ export function useTravel<D extends TravelDraft>(project: string, stored: D, cla
   const { t } = useI18n();
   const { datasets, byId } = useCatalogue(project);
   const landCoverOptions = datasetOptions(t, datasets, classes);
-  const scenarioOptions = datasetOptions(t, datasets, ["tScenario"]);
+  const scenarioOptions = datasetOptions(t, datasets, ["tScenario", "tScenarioOut"]);
   const draft = withTravelDefaults(stored, firstOf(landCoverOptions));
   const scenarioTable = stored.scenarioTable ?? firstOf(scenarioOptions);
   const landCover = draft.landCover === null ? undefined : byId.get(draft.landCover);

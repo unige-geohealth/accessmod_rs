@@ -31,6 +31,9 @@ pub const DISTANCE_FILE: &str = "path_distance_m.tif";
 /// Direction output file name.
 pub const DIRECTION_FILE: &str = "direction.tif";
 
+/// Travel scenario output file name.
+pub const SCENARIO_FILE: &str = "scenario.csv";
+
 /// GeoTIFF block side, cells. Outputs are written one block at a time.
 pub const BLOCK: usize = 256;
 

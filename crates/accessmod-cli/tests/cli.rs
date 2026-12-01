@@ -380,7 +380,7 @@ fn project_init_import_run_and_list() {
     );
     let record = stdout_json(&run);
     assert_eq!(record["status"], "done");
-    assert_eq!(record["datasets"], serde_json::json!([4, 5]));
+    assert_eq!(record["datasets"], serde_json::json!([4, 5, 6]));
 
     let list = accessmod(&[
         "dataset",

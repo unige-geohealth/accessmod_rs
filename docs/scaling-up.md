@@ -88,7 +88,7 @@ Outputs: `capacity.csv` (one row per facility added: order, iteration id,
 `facility_<id>`, class, capacity, suitability, then the catchment columns
 of the geographic coverage), `facilities.fgb` (existing facilities at their points, `added` 0, then
 the new ones at cell centres, `added` 1, as the AccessMod 5 output layer), `population_residual.tif`, `catchments.fgb`,
-`job.resolved.json`, `run.json` (iterations, facilities added, candidates
+`scenario.csv`, `job.resolved.json`, `run.json` (iterations, facilities added, candidates
 evaluated, stop reason, totals).
 
 ## Comparison with AccessMod 5
