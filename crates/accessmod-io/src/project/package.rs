@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use super::{DATASETS_DIR, DB_FILE, Project, RUNS_DIR, now};
 use crate::archive::{self, Entry, Limits, Source};
 use crate::error::{Error, Result};
+use crate::output::{Work, WorkDir};
 
 /// `format` of a project file's manifest.
 pub const PACKAGE_FORMAT: &str = "am6p";
@@ -288,15 +289,9 @@ impl Project {
         let parent = target
             .parent()
             .ok_or_else(|| Error::invalid("a project directory needs a parent"))?;
-        let staging = parent.join(format!(
-            ".import-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let checked = archive::extract(package, &staging, limits, monitor).and_then(|manifest| {
+        let work = WorkDir::new(parent, Work::Import);
+        let staging = work.path();
+        archive::extract(package, staging, limits, monitor).and_then(|manifest| {
             if manifest.format != PACKAGE_FORMAT {
                 return Err(Error::invalid(format!(
                     "{} is not an AccessMod project file (format {:?})",
@@ -306,7 +301,7 @@ impl Project {
             }
             monitor.stage(STAGE_CHECK);
             check_database(&staging.join(DB_FILE))?;
-            let project = Project::open(&staging)?;
+            let project = Project::open(staging)?;
             project.check_files()?;
             // A usable project: its metadata, grid and DEM.
             let info = project.info()?;
@@ -327,15 +322,8 @@ impl Project {
                 )
                 .map_err(project.db_error())?;
             Ok(())
-        });
-        if let Err(error) = checked {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(error);
-        }
-        if let Err(e) = std::fs::rename(&staging, target) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(Error::file(target)(e));
-        }
+        })?;
+        std::fs::rename(staging, target).map_err(Error::file(target))?;
         Project::open(target)
     }
 

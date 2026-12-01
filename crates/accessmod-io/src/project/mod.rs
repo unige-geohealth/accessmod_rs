@@ -45,6 +45,7 @@ use crate::analysis::Cancelled;
 use crate::class::{DataClass, Kind};
 use crate::error::{Error, Result};
 use crate::grid::GridSpec;
+use crate::output::{Staging, Work, WorkDir};
 use crate::preview::Preview;
 use crate::resources::ExecutionSettings;
 
@@ -85,8 +86,8 @@ fn removed_path(root: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Delete what removals and imports of project files in `projects` (a
-/// directory of projects) left; at startup, when no import is in progress.
+/// Delete what removals, and creations and imports that were killed, left in
+/// `projects` (a directory of projects); at startup, when none is in progress.
 pub fn purge_removed(projects: &Path) {
     let Ok(entries) = std::fs::read_dir(projects) else {
         return;
@@ -94,7 +95,7 @@ pub fn purge_removed(projects: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if name.contains(REMOVED) || name.starts_with(".import-") {
+        if name.contains(REMOVED) || WorkDir::is_one(&name) {
             let _ = std::fs::remove_dir_all(path);
         } else {
             clear_removed(&path);
@@ -439,15 +440,10 @@ impl Project {
             _ => PathBuf::from("."),
         };
         std::fs::create_dir_all(&parent).map_err(Error::file(&parent))?;
-        let staging = parent.join(format!(
-            ".accessmod-project-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        std::fs::create_dir(&staging).map_err(Error::file(&staging))?;
-        let built = Self::create_in(&staging, name, description, dem, settings, cancelled)
+        let work = WorkDir::new(&parent, Work::Project);
+        let staging = work.path();
+        std::fs::create_dir(staging).map_err(Error::file(staging))?;
+        Self::create_in(staging, name, description, dem, settings, cancelled)
             .and_then(|project| populate(&project).map(|()| project))
             .and_then(|project| {
                 // Close the database before moving its directory.
@@ -462,12 +458,8 @@ impl Project {
                         ))
                     })?;
                 }
-                std::fs::rename(&staging, root).map_err(Error::file(root))
-            });
-        if let Err(error) = built {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(error);
-        }
+                std::fs::rename(staging, root).map_err(Error::file(root))
+            })?;
         Self::open(root)
     }
 
@@ -707,6 +699,14 @@ impl Project {
                     if entry.file_name().to_string_lossy().starts_with('.') {
                         let _ = std::fs::remove_file(entry.path());
                     }
+                }
+            }
+        }
+        // Outputs of runs killed before they were moved in place.
+        if let Ok(entries) = std::fs::read_dir(self.root.join(RUNS_DIR)) {
+            for entry in entries.flatten() {
+                if Staging::is_one(&entry.file_name().to_string_lossy()) {
+                    let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
         }

@@ -32,7 +32,7 @@ use crate::class::DataClass;
 use crate::error::{Error, Result};
 use crate::grid::{Extent, GridSpec};
 use crate::job::{ScenarioEntry, write_scenario};
-use crate::output::FLOAT_NODATA;
+use crate::output::{FLOAT_NODATA, Work, WorkDir};
 use crate::project::{ImportOptions, Project};
 use crate::projection::{self, Distortion, LonLatBounds};
 use crate::resources::ExecutionSettings;
@@ -760,796 +760,779 @@ pub fn build(
     let parent = target
         .parent()
         .ok_or_else(|| Error::invalid("a project directory needs a parent"))?;
-    let staging = parent.join(format!(
-        ".creator-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    std::fs::create_dir_all(&staging).map_err(Error::file(&staging))?;
-    let result = (|| {
-        let work = |name: &str| staging.join(name);
-        // Rasters.
-        monitor.stage(STAGE_RASTERS);
-        let threads = settings.threads;
-        let mut dem_tiles = recipe.sources.dem.clone();
-        let mut sea_tiles = Vec::new();
-        for (i, extent) in recipe.sources.dem_sea.iter().enumerate() {
-            let path = work(&format!("dem_sea_{i}.tif"));
-            constant_tile(&recipe.sources.dem[0], *extent, 0.0, &path)?;
-            sea_tiles.push(path);
-        }
-        dem_tiles.extend_from_slice(&sea_tiles);
-        if !sea_tiles.is_empty() {
-            let mask = work("sea.tif");
-            warp_to_grid::<f32>(
-                &sea_tiles,
-                &grid,
-                Resample::Nearest,
-                &mask,
-                -9999.0,
-                |v| v as f32,
-                threads,
-                cancelled,
-            )?;
-            let c = missing_inside(&mask, None, &grid, &traversable, cancelled)?;
-            let sea = c.inside - c.missing;
-            if sea > 0 {
-                warnings.push(format!(
-                    "{sea} of {} cells of the region are open sea, where no DEM tile is \
-                     published: elevation 0 m",
-                    c.inside
-                ));
-            }
-        }
+    let work_dir = WorkDir::new(parent, Work::Creator);
+    let staging = work_dir.path();
+    std::fs::create_dir_all(staging).map_err(Error::file(staging))?;
+    let work = |name: &str| staging.join(name);
+    // Rasters.
+    monitor.stage(STAGE_RASTERS);
+    let threads = settings.threads;
+    let mut dem_tiles = recipe.sources.dem.clone();
+    let mut sea_tiles = Vec::new();
+    for (i, extent) in recipe.sources.dem_sea.iter().enumerate() {
+        let path = work(&format!("dem_sea_{i}.tif"));
+        constant_tile(&recipe.sources.dem[0], *extent, 0.0, &path)?;
+        sea_tiles.push(path);
+    }
+    dem_tiles.extend_from_slice(&sea_tiles);
+    if !sea_tiles.is_empty() {
+        let mask = work("sea.tif");
         warp_to_grid::<f32>(
-            &dem_tiles,
+            &sea_tiles,
             &grid,
-            Resample::Bilinear,
-            &work("dem.tif"),
+            Resample::Nearest,
+            &mask,
             -9999.0,
             |v| v as f32,
             threads,
             cancelled,
         )?;
-        if has_land_cover {
-            let lc_nodata = presets.land_cover.nodata as f64;
-            warp_to_grid::<i32>(
-                &recipe.sources.land_cover,
-                &grid,
-                Resample::Mode,
-                &work("land_cover.tif"),
-                lc_nodata,
-                |v| v.round() as i32,
-                threads,
-                cancelled,
-            )?;
+        let c = missing_inside(&mask, None, &grid, &traversable, cancelled)?;
+        let sea = c.inside - c.missing;
+        if sea > 0 {
+            warnings.push(format!(
+                "{sea} of {} cells of the region are open sea, where no DEM tile is \
+                     published: elevation 0 m",
+                c.inside
+            ));
         }
-        // A tile missing under the region would leave silent holes. Land
-        // cover is spared over open sea (the DEM at exactly 0, Copernicus'
-        // sea level), which WorldCover leaves without data far from the
-        // coast: those cells stay NoData, impassable but by ferry.
-        let mut checked = vec![("DEM", "dem.tif", None)];
-        if has_land_cover {
-            checked.push(("land cover", "land_cover.tif", Some(work("dem.tif"))));
-        }
-        for (name, file, sea) in checked {
-            let c = missing_inside(&work(file), sea.as_deref(), &grid, &traversable, cancelled)?;
-            if c.missing > 0 {
-                return Err(Error::invalid(format!(
-                    "the {name} sources leave {} of {} cells of the region without data \
+    }
+    warp_to_grid::<f32>(
+        &dem_tiles,
+        &grid,
+        Resample::Bilinear,
+        &work("dem.tif"),
+        -9999.0,
+        |v| v as f32,
+        threads,
+        cancelled,
+    )?;
+    if has_land_cover {
+        let lc_nodata = presets.land_cover.nodata as f64;
+        warp_to_grid::<i32>(
+            &recipe.sources.land_cover,
+            &grid,
+            Resample::Mode,
+            &work("land_cover.tif"),
+            lc_nodata,
+            |v| v.round() as i32,
+            threads,
+            cancelled,
+        )?;
+    }
+    // A tile missing under the region would leave silent holes. Land
+    // cover is spared over open sea (the DEM at exactly 0, Copernicus'
+    // sea level), which WorldCover leaves without data far from the
+    // coast: those cells stay NoData, impassable but by ferry.
+    let mut checked = vec![("DEM", "dem.tif", None)];
+    if has_land_cover {
+        checked.push(("land cover", "land_cover.tif", Some(work("dem.tif"))));
+    }
+    for (name, file, sea) in checked {
+        let c = missing_inside(&work(file), sea.as_deref(), &grid, &traversable, cancelled)?;
+        if c.missing > 0 {
+            return Err(Error::invalid(format!(
+                "the {name} sources leave {} of {} cells of the region without data \
                      ({:.1} %): add the missing tiles",
-                    c.missing,
-                    c.inside,
-                    c.missing as f64 * 100.0 / c.inside.max(1) as f64
-                )));
-            }
-            if c.sea > 0 {
-                warnings.push(format!(
-                    "{} of {} cells of the region are open sea without {name} (DEM at 0): \
-                     impassable, but by ferry",
-                    c.sea, c.inside
-                ));
-            }
+                c.missing,
+                c.inside,
+                c.missing as f64 * 100.0 / c.inside.max(1) as f64
+            )));
         }
-        let population = if recipe.sources.population.is_empty() {
+        if c.sea > 0 {
+            warnings.push(format!(
+                "{} of {} cells of the region are open sea without {name} (DEM at 0): \
+                     impassable, but by ferry",
+                c.sea, c.inside
+            ));
+        }
+    }
+    let population = if recipe.sources.population.is_empty() {
+        None
+    } else {
+        let written = warp_to_grid::<f64>(
+            &recipe.sources.population,
+            &grid,
+            Resample::Sum,
+            &work("population.tif"),
+            FLOAT_NODATA,
+            |v| v,
+            threads,
+            cancelled,
+        )?;
+        let source = source_total(&recipe.sources.population, &grid, cancelled)?;
+        let check = PopulationCheck {
+            source,
+            grid: written.sum,
+        };
+        let relative = if source > 0.0 {
+            (written.sum - source).abs() / source
+        } else {
+            written.sum.abs()
+        };
+        if relative > POPULATION_TOLERANCE {
+            return Err(Error::invalid(format!(
+                "population: the grid holds {:.0} people where the sources hold {source:.0} \
+                     over the same area ({:.2} % apart, limit {:.1} %)",
+                written.sum,
+                relative * 100.0,
+                POPULATION_TOLERANCE * 100.0
+            )));
+        }
+        Some(check)
+    };
+
+    // Vectors.
+    monitor.stage(STAGE_VECTORS);
+    let mut features = Vec::new();
+    // The grid outside the region: a barrier. An overlay failure must
+    // not pass for "nothing outside" (the region would leak).
+    let outside = {
+        let frame = grid.outline()?;
+        if traversable.contains(&frame) {
             None
         } else {
-            let written = warp_to_grid::<f64>(
-                &recipe.sources.population,
-                &grid,
-                Resample::Sum,
-                &work("population.tif"),
-                FLOAT_NODATA,
-                |v| v,
-                threads,
-                cancelled,
-            )?;
-            let source = source_total(&recipe.sources.population, &grid, cancelled)?;
-            let check = PopulationCheck {
-                source,
-                grid: written.sum,
-            };
-            let relative = if source > 0.0 {
-                (written.sum - source).abs() / source
-            } else {
-                written.sum.abs()
-            };
-            if relative > POPULATION_TOLERANCE {
-                return Err(Error::invalid(format!(
-                    "population: the grid holds {:.0} people where the sources hold {source:.0} \
-                     over the same area ({:.2} % apart, limit {:.1} %)",
-                    written.sum,
-                    relative * 100.0,
-                    POPULATION_TOLERANCE * 100.0
-                )));
-            }
-            Some(check)
-        };
-
-        // Vectors.
-        monitor.stage(STAGE_VECTORS);
-        let mut features = Vec::new();
-        // The grid outside the region: a barrier. An overlay failure must
-        // not pass for "nothing outside" (the region would leak).
-        let outside = {
-            let frame = grid.outline()?;
-            if traversable.contains(&frame) {
-                None
-            } else {
-                Some(frame.difference(&traversable).ok_or_else(|| {
-                    Error::invalid(
-                        "the area outline cannot be cut from the grid (invalid geometry)",
-                    )
-                })?)
-            }
-        };
-        let mut outside_file = None;
-        if let Some(outside) =
-            outside.and_then(|g| parts_as_multi(&g, OGRwkbGeometryType::wkbMultiPolygon))
-        {
-            let path = work("outside.fgb");
-            let mut writer = crate::vector::FeatureWriter::create(
-                &path,
-                "outside",
-                &grid.srs,
-                OGRwkbGeometryType::wkbMultiPolygon,
-                &[],
-            )?;
-            writer.write(outside, &[])?;
-            writer.close()?;
-            outside_file = Some(path);
+            Some(frame.difference(&traversable).ok_or_else(|| {
+                Error::invalid("the area outline cannot be cut from the grid (invalid geometry)")
+            })?)
         }
-        let mut roads_file = None;
-        if recipe.sources.roads.is_some() || !recipe.sources.ferries.is_empty() {
-            // Ferries first: a way also in the roads export (`highway` and
-            // `route=ferry`) is then known, and kept once, as a ferry.
-            let mut inputs = Vec::new();
-            for source in &recipe.sources.ferries {
-                inputs.push(VectorLayer::open(source, None, None, &grid, "ferries")?);
-            }
-            if let Some(source) = &recipe.sources.roads {
-                inputs.push(VectorLayer::open(source, None, None, &grid, "roads")?);
-            }
-            let path = work("roads.fgb");
-            let mut left_out = 0u64;
-            let mut ferries = 0u64;
-            let mut ferry_ids = std::collections::HashSet::new();
-            let mut ferry_parts = std::collections::HashSet::new();
-            let kept = extract_all(
-                &inputs,
-                Some(&traversable),
-                &grid.srs,
-                OGRwkbGeometryType::wkbMultiLineString,
-                &[
-                    ("road_class", OGRFieldType::OFTInteger),
-                    ("label", OGRFieldType::OFTString),
-                    ("highway", OGRFieldType::OFTString),
-                    ("route", OGRFieldType::OFTString),
-                    ("name", OGRFieldType::OFTString),
-                    ("osm_id", OGRFieldType::OFTInteger64),
-                ],
-                &path,
-                cancelled,
-                |feature, geometry| {
-                    let highway = field_text(feature, "highway");
-                    let route = field_text(feature, "route");
-                    if highway.is_none() && route.is_none() {
-                        return None;
-                    }
-                    let id = osm_id(feature);
-                    let id_value = match &id {
-                        Some(FieldValue::Integer64Value(v)) => Some(*v),
-                        _ => None,
-                    };
-                    let fields = |name: &str| field_text(feature, name);
-                    let Some(rule) = presets.roads.rule(&fields) else {
-                        left_out += 1;
-                        return None;
-                    };
-                    let geometry =
-                        parts_as_multi(&geometry, OGRwkbGeometryType::wkbMultiLineString)?;
-                    if rule.route.is_empty() {
-                        // A road the ferries already hold.
-                        if id_value.is_some_and(|v| ferry_ids.contains(&v)) {
-                            return None;
-                        }
-                    } else {
-                        // The same piece from two tiles: once.
-                        let wkb = geometry.wkb().ok()?;
-                        if !ferry_parts.insert((id_value, wkb)) {
-                            return None;
-                        }
-                        ferry_ids.extend(id_value);
-                        ferries += 1;
-                    }
-                    Some((
-                        geometry,
-                        vec![
-                            Some(FieldValue::IntegerValue(rule.class as i32)),
-                            Some(FieldValue::StringValue(rule.label.clone())),
-                            highway.map(FieldValue::StringValue),
-                            route.map(FieldValue::StringValue),
-                            field_text(feature, "name").map(FieldValue::StringValue),
-                            id,
-                        ],
-                    ))
-                },
-            )?;
-            features.push(("roads".to_owned(), kept - ferries));
-            if !recipe.sources.ferries.is_empty() {
-                features.push(("ferries".to_owned(), ferries));
-            }
-            features.push(("roads left out (preset)".to_owned(), left_out));
-            if recipe.sources.roads.is_some() && kept == ferries {
-                warnings.push("no road in the region".to_owned());
-            }
-            roads_file = (kept > 0).then_some(path);
+    };
+    let mut outside_file = None;
+    if let Some(outside) =
+        outside.and_then(|g| parts_as_multi(&g, OGRwkbGeometryType::wkbMultiPolygon))
+    {
+        let path = work("outside.fgb");
+        let mut writer = crate::vector::FeatureWriter::create(
+            &path,
+            "outside",
+            &grid.srs,
+            OGRwkbGeometryType::wkbMultiPolygon,
+            &[],
+        )?;
+        writer.write(outside, &[])?;
+        writer.close()?;
+        outside_file = Some(path);
+    }
+    let mut roads_file = None;
+    if recipe.sources.roads.is_some() || !recipe.sources.ferries.is_empty() {
+        // Ferries first: a way also in the roads export (`highway` and
+        // `route=ferry`) is then known, and kept once, as a ferry.
+        let mut inputs = Vec::new();
+        for source in &recipe.sources.ferries {
+            inputs.push(VectorLayer::open(source, None, None, &grid, "ferries")?);
         }
-        let mut rivers_file = None;
-        if let Some(source) = &recipe.sources.waterways {
-            let input = VectorLayer::open(source, None, None, &grid, "waterways")?;
-            let path = work("rivers.fgb");
-            let kept = extract(
-                &input,
-                Some(&traversable),
-                &grid.srs,
-                OGRwkbGeometryType::wkbMultiLineString,
-                &[
-                    ("label", OGRFieldType::OFTString),
-                    ("name", OGRFieldType::OFTString),
-                    ("osm_id", OGRFieldType::OFTInteger64),
-                ],
-                &path,
-                cancelled,
-                |feature, geometry| {
-                    let waterway = field_text(feature, "waterway")?;
-                    let rule = presets
-                        .barriers
-                        .rules
-                        .iter()
-                        .find(|r| r.waterway.contains(&waterway))?;
-                    let geometry =
-                        parts_as_multi(&geometry, OGRwkbGeometryType::wkbMultiLineString)?;
-                    Some((
-                        geometry,
-                        vec![
-                            Some(FieldValue::StringValue(rule.label.clone())),
-                            field_text(feature, "name").map(FieldValue::StringValue),
-                            osm_id(feature),
-                        ],
-                    ))
-                },
-            )?;
-            features.push(("rivers".to_owned(), kept));
-            if kept == 0 {
-                warnings.push("no river or canal in the region".to_owned());
-            }
-            rivers_file = (kept > 0).then_some(path);
+        if let Some(source) = &recipe.sources.roads {
+            inputs.push(VectorLayer::open(source, None, None, &grid, "roads")?);
         }
-        let mut facilities_file = None;
-        let mut facility_id = "osm_id".to_owned();
-        if let Some(FacilitySource::List {
-            path: source,
-            id_field,
-        }) = &recipe.sources.facilities
-        {
-            let input = VectorLayer::open(source, None, None, &grid, "facilities")?;
-            let fields: Vec<(String, gdal::vector::OGRFieldType::Type)> = {
-                let dataset = input.dataset()?;
-                let layer = input.layer(&dataset)?;
-                layer
-                    .defn()
-                    .fields()
-                    .map(|f| (f.name(), f.field_type()))
-                    .collect()
-            };
-            if !fields.iter().any(|(n, _)| n == id_field) {
-                return Err(Error::invalid(format!(
-                    "facilities: no field {id_field:?} (fields: {})",
-                    fields
-                        .iter()
-                        .map(|(n, _)| n.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )));
-            }
-            let refs: Vec<(&str, gdal::vector::OGRFieldType::Type)> =
-                fields.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-            let path = work("facilities.fgb");
-            let kept = extract(
-                &input,
-                None,
-                &grid.srs,
-                OGRwkbGeometryType::wkbPoint,
-                &refs,
-                &path,
-                cancelled,
-                |feature, geometry| {
-                    let point = match gdal::vector::geometry_type_flatten(geometry.geometry_type())
-                    {
-                        OGRwkbGeometryType::wkbPoint => geometry,
-                        _ => centroid(&geometry)?,
-                    };
-                    if !traversable.intersects(&point) {
-                        return None;
-                    }
-                    let values = (0..fields.len())
-                        .map(|i| feature.field(i).ok().flatten())
-                        .collect();
-                    Some((point, values))
-                },
-            )?;
-            features.push(("facilities (list)".to_owned(), kept));
-            facility_id = id_field.clone();
-            if kept == 0 {
-                warnings.push("no health facility in the region".to_owned());
-            }
-            facilities_file = (kept > 0).then_some(path);
-        }
-        if let Some(FacilitySource::Osm(source)) = &recipe.sources.facilities {
-            let input = VectorLayer::open(source, None, None, &grid, "facilities")?;
-            let path = work("facilities.fgb");
-            let mut seen = std::collections::HashSet::new();
-            let kept = extract(
-                &input,
-                // Not clipped: a facility polygon keeps its own centroid,
-                // whatever the region cuts of it.
-                None,
-                &grid.srs,
-                OGRwkbGeometryType::wkbPoint,
-                &[
-                    ("osm_id", OGRFieldType::OFTInteger64),
-                    ("name", OGRFieldType::OFTString),
-                    ("amenity", OGRFieldType::OFTString),
-                    ("healthcare", OGRFieldType::OFTString),
-                ],
-                &path,
-                cancelled,
-                |feature, geometry| {
-                    let keep = presets.facilities.keep.iter().any(|(field, values)| {
-                        field_text(feature, field).is_some_and(|v| values.contains(&v))
-                    });
-                    let id = osm_id(feature)?;
-                    if !keep || !seen.insert(format!("{id:?}")) {
-                        return None;
-                    }
-                    let point = match gdal::vector::geometry_type_flatten(geometry.geometry_type())
-                    {
-                        OGRwkbGeometryType::wkbPoint => geometry,
-                        _ => centroid(&geometry)?,
-                    };
-                    if !traversable.intersects(&point) {
-                        return None;
-                    }
-                    Some((
-                        point,
-                        vec![
-                            Some(id),
-                            field_text(feature, "name").map(FieldValue::StringValue),
-                            field_text(feature, "amenity").map(FieldValue::StringValue),
-                            field_text(feature, "healthcare").map(FieldValue::StringValue),
-                        ],
-                    ))
-                },
-            )?;
-            features.push(("facilities (OpenStreetMap)".to_owned(), kept));
-            if kept > 0 {
-                warnings.push(format!(
-                    "{kept} facilities come from OpenStreetMap: a starting point, often incomplete; \
-                     replace them with an official list"
-                ));
-            }
-            if kept == 0 {
-                warnings.push("no health facility in the region".to_owned());
-            }
-            facilities_file = (kept > 0).then_some(path);
-        }
-        // Reporting zones.
-        let zones_file = work("zones.fgb");
-        {
-            let mut writer = crate::vector::FeatureWriter::create(
-                &zones_file,
-                "zones",
-                &grid.srs,
-                OGRwkbGeometryType::wkbMultiPolygon,
-                &[
-                    ("zone_id", OGRFieldType::OFTInteger),
-                    ("name", OGRFieldType::OFTString),
-                ],
-            )?;
-            for (i, (g, name)) in projected_zones.iter().enumerate() {
-                if let Some(g) = parts_as_multi(g, OGRwkbGeometryType::wkbMultiPolygon) {
-                    writer.write(
-                        g,
-                        &[
-                            Some(FieldValue::IntegerValue(i as i32 + 1)),
-                            Some(FieldValue::StringValue(name.clone())),
-                        ],
-                    )?;
-                }
-            }
-            writer.close()?;
-        }
-
-        let mut files = Vec::new();
-        for path in recipe
-            .sources
-            .dem
-            .iter()
-            .chain(&recipe.sources.land_cover)
-            .chain(&recipe.sources.population)
-            .chain(recipe.sources.roads.iter())
-            .chain(&recipe.sources.ferries)
-            .chain(recipe.sources.waterways.iter())
-            .chain(recipe.sources.facilities.as_ref().map(FacilitySource::path))
-            .chain(match &recipe.area {
-                Area::Path(p) => Some(p),
-                Area::Geojson(_) => None,
-            })
-            .chain(match &recipe.crs {
-                Crs::Reference(p) => Some(p),
-                _ => None,
-            })
-        {
-            files.push(file_record(path, cancelled)?);
-        }
-        let mut manifest = Manifest {
-            recipe: recipe.clone(),
-            accessmod: env!("CARGO_PKG_VERSION").to_owned(),
-            crs_name: crs_name.clone(),
-            crs_wkt: grid.srs.to_wkt().unwrap_or_default(),
-            distortion: distortion.into(),
-            grid: (grid.cols, grid.rows, grid.geo_transform),
-            files,
-            presets: vec![
-                (
-                    presets.land_cover.preset.clone(),
-                    presets.land_cover.version,
-                ),
-                (presets.roads.preset.clone(), presets.roads.version),
-                (presets.barriers.preset.clone(), presets.barriers.version),
-                (
-                    presets.facilities.preset.clone(),
-                    presets.facilities.version,
-                ),
+        let path = work("roads.fgb");
+        let mut left_out = 0u64;
+        let mut ferries = 0u64;
+        let mut ferry_ids = std::collections::HashSet::new();
+        let mut ferry_parts = std::collections::HashSet::new();
+        let kept = extract_all(
+            &inputs,
+            Some(&traversable),
+            &grid.srs,
+            OGRwkbGeometryType::wkbMultiLineString,
+            &[
+                ("road_class", OGRFieldType::OFTInteger),
+                ("label", OGRFieldType::OFTString),
+                ("highway", OGRFieldType::OFTString),
+                ("route", OGRFieldType::OFTString),
+                ("name", OGRFieldType::OFTString),
+                ("osm_id", OGRFieldType::OFTInteger64),
             ],
-            resampling: [
-                ("dem", "bilinear"),
-                ("land_cover", "mode (full resolution)"),
-                ("population", "sum, checked over the grid footprint"),
-            ]
-            .iter()
-            .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
-            .collect(),
-            population,
-            features,
-            warnings: warnings.clone(),
-            ready: false,
-            not_ready: Vec::new(),
-        };
-
-        // The project, whole or not at all.
-        monitor.stage(STAGE_IMPORT);
-        let tags = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let project = Project::create_with(
-            target,
-            &recipe.name,
-            "Created from a region (Project Creator)",
-            &work("dem.tif"),
-            settings,
+            &path,
             cancelled,
-            |project| {
-                let import = |path: &Path, class: DataClass, t: &[&str]| {
-                    project.import(
-                        path,
-                        class,
-                        &tags(t),
-                        &ImportOptions::default(),
-                        settings,
-                        cancelled,
-                    )
-                };
-                let lc = if has_land_cover {
-                    let tag = if recipe.sources.land_cover_worldcover {
-                        "worldcover"
-                    } else {
-                        "land"
-                    };
-                    Some(import(
-                        &work("land_cover.tif"),
-                        DataClass::LandCover,
-                        &[tag],
-                    )?)
-                } else {
-                    None
-                };
-                if population.is_some() {
-                    import(
-                        &work("population.tif"),
-                        DataClass::Population,
-                        &["worldpop"],
-                    )?;
+            |feature, geometry| {
+                let highway = field_text(feature, "highway");
+                let route = field_text(feature, "route");
+                if highway.is_none() && route.is_none() {
+                    return None;
                 }
-                let roads = roads_file
-                    .as_deref()
-                    .map(|p| import(p, DataClass::Road, &["osm"]))
-                    .transpose()?;
-                let rivers = rivers_file
-                    .as_deref()
-                    .map(|p| import(p, DataClass::Barrier, &["osm", "rivers"]))
-                    .transpose()?;
-                let outside = outside_file
-                    .as_deref()
-                    .map(|p| import(p, DataClass::Barrier, &["outside", "region"]))
-                    .transpose()?;
-                let facility_tags: &[&str] = match &recipe.sources.facilities {
-                    Some(FacilitySource::Osm(_)) => &["osm"],
-                    _ => &["list"],
+                let id = osm_id(feature);
+                let id_value = match &id {
+                    Some(FieldValue::Integer64Value(v)) => Some(*v),
+                    _ => None,
                 };
-                let facilities = facilities_file
-                    .as_deref()
-                    .map(|p| import(p, DataClass::Facility, facility_tags))
-                    .transpose()?;
-                import(&zones_file, DataClass::Zone, &["area"])?;
-                let dem = project.dataset(project.info()?.dem)?;
-                let mut not_ready = Vec::new();
-
-                // Merge: the outside first, then roads, rivers, land cover.
-                let merged = match &lc {
-                    None => {
-                        not_ready.push(
-                            "no land cover: import one, then run Merge land cover".to_owned(),
-                        );
-                        None
+                let fields = |name: &str| field_text(feature, name);
+                let Some(rule) = presets.roads.rule(&fields) else {
+                    left_out += 1;
+                    return None;
+                };
+                let geometry = parts_as_multi(&geometry, OGRwkbGeometryType::wkbMultiLineString)?;
+                if rule.route.is_empty() {
+                    // A road the ferries already hold.
+                    if id_value.is_some_and(|v| ferry_ids.contains(&v)) {
+                        return None;
                     }
-                    Some(lc) => {
-                        monitor.stage(STAGE_MERGE);
-                        // Outside (blocks everything), roads, rivers (block the
-                        // land cover only: roads cross them), land cover.
-                        let barrier = |d: &crate::project::DatasetRecord| serde_json::json!({"type": "barrier", "path": d.file});
-                        let mut stack = Vec::new();
-                        stack.extend(outside.as_ref().map(barrier));
-                        if let Some(roads) = &roads {
-                            stack.push(serde_json::json!({"type": "road", "path": roads.file, "class_field": "road_class", "label_field": "label", "add_1000": true}));
-                        }
-                        stack.extend(rivers.as_ref().map(barrier));
-                        let labels: Vec<serde_json::Value> = if recipe.sources.land_cover_worldcover
-                        {
-                            presets
-                                .land_cover
-                                .classes
-                                .iter()
-                                .map(|c| serde_json::json!({"class": c.value, "label": c.label}))
-                                .collect()
-                        } else {
-                            Vec::new()
+                } else {
+                    // The same piece from two tiles: once.
+                    let wkb = geometry.wkb().ok()?;
+                    if !ferry_parts.insert((id_value, wkb)) {
+                        return None;
+                    }
+                    ferry_ids.extend(id_value);
+                    ferries += 1;
+                }
+                Some((
+                    geometry,
+                    vec![
+                        Some(FieldValue::IntegerValue(rule.class as i32)),
+                        Some(FieldValue::StringValue(rule.label.clone())),
+                        highway.map(FieldValue::StringValue),
+                        route.map(FieldValue::StringValue),
+                        field_text(feature, "name").map(FieldValue::StringValue),
+                        id,
+                    ],
+                ))
+            },
+        )?;
+        features.push(("roads".to_owned(), kept - ferries));
+        if !recipe.sources.ferries.is_empty() {
+            features.push(("ferries".to_owned(), ferries));
+        }
+        features.push(("roads left out (preset)".to_owned(), left_out));
+        if recipe.sources.roads.is_some() && kept == ferries {
+            warnings.push("no road in the region".to_owned());
+        }
+        roads_file = (kept > 0).then_some(path);
+    }
+    let mut rivers_file = None;
+    if let Some(source) = &recipe.sources.waterways {
+        let input = VectorLayer::open(source, None, None, &grid, "waterways")?;
+        let path = work("rivers.fgb");
+        let kept = extract(
+            &input,
+            Some(&traversable),
+            &grid.srs,
+            OGRwkbGeometryType::wkbMultiLineString,
+            &[
+                ("label", OGRFieldType::OFTString),
+                ("name", OGRFieldType::OFTString),
+                ("osm_id", OGRFieldType::OFTInteger64),
+            ],
+            &path,
+            cancelled,
+            |feature, geometry| {
+                let waterway = field_text(feature, "waterway")?;
+                let rule = presets
+                    .barriers
+                    .rules
+                    .iter()
+                    .find(|r| r.waterway.contains(&waterway))?;
+                let geometry = parts_as_multi(&geometry, OGRwkbGeometryType::wkbMultiLineString)?;
+                Some((
+                    geometry,
+                    vec![
+                        Some(FieldValue::StringValue(rule.label.clone())),
+                        field_text(feature, "name").map(FieldValue::StringValue),
+                        osm_id(feature),
+                    ],
+                ))
+            },
+        )?;
+        features.push(("rivers".to_owned(), kept));
+        if kept == 0 {
+            warnings.push("no river or canal in the region".to_owned());
+        }
+        rivers_file = (kept > 0).then_some(path);
+    }
+    let mut facilities_file = None;
+    let mut facility_id = "osm_id".to_owned();
+    if let Some(FacilitySource::List {
+        path: source,
+        id_field,
+    }) = &recipe.sources.facilities
+    {
+        let input = VectorLayer::open(source, None, None, &grid, "facilities")?;
+        let fields: Vec<(String, gdal::vector::OGRFieldType::Type)> = {
+            let dataset = input.dataset()?;
+            let layer = input.layer(&dataset)?;
+            layer
+                .defn()
+                .fields()
+                .map(|f| (f.name(), f.field_type()))
+                .collect()
+        };
+        if !fields.iter().any(|(n, _)| n == id_field) {
+            return Err(Error::invalid(format!(
+                "facilities: no field {id_field:?} (fields: {})",
+                fields
+                    .iter()
+                    .map(|(n, _)| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let refs: Vec<(&str, gdal::vector::OGRFieldType::Type)> =
+            fields.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+        let path = work("facilities.fgb");
+        let kept = extract(
+            &input,
+            None,
+            &grid.srs,
+            OGRwkbGeometryType::wkbPoint,
+            &refs,
+            &path,
+            cancelled,
+            |feature, geometry| {
+                let point = match gdal::vector::geometry_type_flatten(geometry.geometry_type()) {
+                    OGRwkbGeometryType::wkbPoint => geometry,
+                    _ => centroid(&geometry)?,
+                };
+                if !traversable.intersects(&point) {
+                    return None;
+                }
+                let values = (0..fields.len())
+                    .map(|i| feature.field(i).ok().flatten())
+                    .collect();
+                Some((point, values))
+            },
+        )?;
+        features.push(("facilities (list)".to_owned(), kept));
+        facility_id = id_field.clone();
+        if kept == 0 {
+            warnings.push("no health facility in the region".to_owned());
+        }
+        facilities_file = (kept > 0).then_some(path);
+    }
+    if let Some(FacilitySource::Osm(source)) = &recipe.sources.facilities {
+        let input = VectorLayer::open(source, None, None, &grid, "facilities")?;
+        let path = work("facilities.fgb");
+        let mut seen = std::collections::HashSet::new();
+        let kept = extract(
+            &input,
+            // Not clipped: a facility polygon keeps its own centroid,
+            // whatever the region cuts of it.
+            None,
+            &grid.srs,
+            OGRwkbGeometryType::wkbPoint,
+            &[
+                ("osm_id", OGRFieldType::OFTInteger64),
+                ("name", OGRFieldType::OFTString),
+                ("amenity", OGRFieldType::OFTString),
+                ("healthcare", OGRFieldType::OFTString),
+            ],
+            &path,
+            cancelled,
+            |feature, geometry| {
+                let keep = presets.facilities.keep.iter().any(|(field, values)| {
+                    field_text(feature, field).is_some_and(|v| values.contains(&v))
+                });
+                let id = osm_id(feature)?;
+                if !keep || !seen.insert(format!("{id:?}")) {
+                    return None;
+                }
+                let point = match gdal::vector::geometry_type_flatten(geometry.geometry_type()) {
+                    OGRwkbGeometryType::wkbPoint => geometry,
+                    _ => centroid(&geometry)?,
+                };
+                if !traversable.intersects(&point) {
+                    return None;
+                }
+                Some((
+                    point,
+                    vec![
+                        Some(id),
+                        field_text(feature, "name").map(FieldValue::StringValue),
+                        field_text(feature, "amenity").map(FieldValue::StringValue),
+                        field_text(feature, "healthcare").map(FieldValue::StringValue),
+                    ],
+                ))
+            },
+        )?;
+        features.push(("facilities (OpenStreetMap)".to_owned(), kept));
+        if kept > 0 {
+            warnings.push(format!(
+                "{kept} facilities come from OpenStreetMap: a starting point, often incomplete; \
+                     replace them with an official list"
+            ));
+        }
+        if kept == 0 {
+            warnings.push("no health facility in the region".to_owned());
+        }
+        facilities_file = (kept > 0).then_some(path);
+    }
+    // Reporting zones.
+    let zones_file = work("zones.fgb");
+    {
+        let mut writer = crate::vector::FeatureWriter::create(
+            &zones_file,
+            "zones",
+            &grid.srs,
+            OGRwkbGeometryType::wkbMultiPolygon,
+            &[
+                ("zone_id", OGRFieldType::OFTInteger),
+                ("name", OGRFieldType::OFTString),
+            ],
+        )?;
+        for (i, (g, name)) in projected_zones.iter().enumerate() {
+            if let Some(g) = parts_as_multi(g, OGRwkbGeometryType::wkbMultiPolygon) {
+                writer.write(
+                    g,
+                    &[
+                        Some(FieldValue::IntegerValue(i as i32 + 1)),
+                        Some(FieldValue::StringValue(name.clone())),
+                    ],
+                )?;
+            }
+        }
+        writer.close()?;
+    }
+
+    let mut files = Vec::new();
+    for path in recipe
+        .sources
+        .dem
+        .iter()
+        .chain(&recipe.sources.land_cover)
+        .chain(&recipe.sources.population)
+        .chain(recipe.sources.roads.iter())
+        .chain(&recipe.sources.ferries)
+        .chain(recipe.sources.waterways.iter())
+        .chain(recipe.sources.facilities.as_ref().map(FacilitySource::path))
+        .chain(match &recipe.area {
+            Area::Path(p) => Some(p),
+            Area::Geojson(_) => None,
+        })
+        .chain(match &recipe.crs {
+            Crs::Reference(p) => Some(p),
+            _ => None,
+        })
+    {
+        files.push(file_record(path, cancelled)?);
+    }
+    let mut manifest = Manifest {
+        recipe: recipe.clone(),
+        accessmod: env!("CARGO_PKG_VERSION").to_owned(),
+        crs_name: crs_name.clone(),
+        crs_wkt: grid.srs.to_wkt().unwrap_or_default(),
+        distortion: distortion.into(),
+        grid: (grid.cols, grid.rows, grid.geo_transform),
+        files,
+        presets: vec![
+            (
+                presets.land_cover.preset.clone(),
+                presets.land_cover.version,
+            ),
+            (presets.roads.preset.clone(), presets.roads.version),
+            (presets.barriers.preset.clone(), presets.barriers.version),
+            (
+                presets.facilities.preset.clone(),
+                presets.facilities.version,
+            ),
+        ],
+        resampling: [
+            ("dem", "bilinear"),
+            ("land_cover", "mode (full resolution)"),
+            ("population", "sum, checked over the grid footprint"),
+        ]
+        .iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect(),
+        population,
+        features,
+        warnings: warnings.clone(),
+        ready: false,
+        not_ready: Vec::new(),
+    };
+
+    // The project, whole or not at all.
+    monitor.stage(STAGE_IMPORT);
+    let tags = |t: &[&str]| t.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let project = Project::create_with(
+        target,
+        &recipe.name,
+        "Created from a region (Project Creator)",
+        &work("dem.tif"),
+        settings,
+        cancelled,
+        |project| {
+            let import = |path: &Path, class: DataClass, t: &[&str]| {
+                project.import(
+                    path,
+                    class,
+                    &tags(t),
+                    &ImportOptions::default(),
+                    settings,
+                    cancelled,
+                )
+            };
+            let lc = if has_land_cover {
+                let tag = if recipe.sources.land_cover_worldcover {
+                    "worldcover"
+                } else {
+                    "land"
+                };
+                Some(import(
+                    &work("land_cover.tif"),
+                    DataClass::LandCover,
+                    &[tag],
+                )?)
+            } else {
+                None
+            };
+            if population.is_some() {
+                import(
+                    &work("population.tif"),
+                    DataClass::Population,
+                    &["worldpop"],
+                )?;
+            }
+            let roads = roads_file
+                .as_deref()
+                .map(|p| import(p, DataClass::Road, &["osm"]))
+                .transpose()?;
+            let rivers = rivers_file
+                .as_deref()
+                .map(|p| import(p, DataClass::Barrier, &["osm", "rivers"]))
+                .transpose()?;
+            let outside = outside_file
+                .as_deref()
+                .map(|p| import(p, DataClass::Barrier, &["outside", "region"]))
+                .transpose()?;
+            let facility_tags: &[&str] = match &recipe.sources.facilities {
+                Some(FacilitySource::Osm(_)) => &["osm"],
+                _ => &["list"],
+            };
+            let facilities = facilities_file
+                .as_deref()
+                .map(|p| import(p, DataClass::Facility, facility_tags))
+                .transpose()?;
+            import(&zones_file, DataClass::Zone, &["area"])?;
+            let dem = project.dataset(project.info()?.dem)?;
+            let mut not_ready = Vec::new();
+
+            // Merge: the outside first, then roads, rivers, land cover.
+            let merged = match &lc {
+                None => {
+                    not_ready
+                        .push("no land cover: import one, then run Merge land cover".to_owned());
+                    None
+                }
+                Some(lc) => {
+                    monitor.stage(STAGE_MERGE);
+                    // Outside (blocks everything), roads, rivers (block the
+                    // land cover only: roads cross them), land cover.
+                    let barrier = |d: &crate::project::DatasetRecord| serde_json::json!({"type": "barrier", "path": d.file});
+                    let mut stack = Vec::new();
+                    stack.extend(outside.as_ref().map(barrier));
+                    if let Some(roads) = &roads {
+                        stack.push(serde_json::json!({"type": "road", "path": roads.file, "class_field": "road_class", "label_field": "label", "add_1000": true}));
+                    }
+                    stack.extend(rivers.as_ref().map(barrier));
+                    let labels: Vec<serde_json::Value> = if recipe.sources.land_cover_worldcover {
+                        presets
+                            .land_cover
+                            .classes
+                            .iter()
+                            .map(|c| serde_json::json!({"class": c.value, "label": c.label}))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    stack.push(serde_json::json!({"type": "land_cover", "path": lc.file, "labels": labels}));
+                    let merge =
+                        serde_json::json!({"schema_version": 1, "dem": dem.file, "stack": stack});
+                    let run = project.run_named(
+                        "merge-land-cover",
+                        &merge,
+                        &tags(&["creator"]),
+                        false,
+                        settings,
+                        monitor,
+                    )?;
+                    if run.status != crate::project::RunStatus::Done {
+                        return Err(Error::invalid(format!(
+                            "merge land cover: {}",
+                            run.outcome.unwrap_or_default()
+                        )));
+                    }
+                    Some(
+                        run.datasets
+                            .iter()
+                            .filter_map(|&id| project.dataset(id).ok())
+                            .find(|d| d.class == DataClass::LandCoverMerged)
+                            .ok_or_else(|| {
+                                Error::invalid("merge land cover wrote no merged land cover")
+                            })?,
+                    )
+                }
+            };
+
+            // The scenarios of the presets, limited to the classes the
+            // merged land cover holds: the WorldCover classes at their
+            // walking speed (off the roads people walk), the OSM road
+            // classes at the speed of each scenario.
+            type Pick = fn(&presets::RoadRule) -> presets::Travel;
+            let profiles: [(&str, Pick); 3] = [
+                ("walking", |r| r.walking),
+                ("bicycle", |r| r.bicycle),
+                ("motorized", |r| r.motorized),
+            ];
+            let scenarios: Option<Vec<(&str, Vec<ScenarioEntry>)>> =
+                match (&merged, recipe.sources.land_cover_worldcover) {
+                    (Some(merged), true) => {
+                        let present: Option<Vec<i64>> = match &merged.summary {
+                            crate::project::Summary::Raster(p) => p
+                                .stats
+                                .values
+                                .as_ref()
+                                .map(|v| v.iter().map(|c| c.value).collect()),
+                            _ => None,
                         };
-                        stack.push(serde_json::json!({"type": "land_cover", "path": lc.file, "labels": labels}));
-                        let merge = serde_json::json!({"schema_version": 1, "dem": dem.file, "stack": stack});
-                        let run = project.run_named(
-                            "merge-land-cover",
-                            &merge,
-                            &tags(&["creator"]),
-                            false,
-                            settings,
-                            monitor,
-                        )?;
-                        if run.status != crate::project::RunStatus::Done {
-                            return Err(Error::invalid(format!(
-                                "merge land cover: {}",
-                                run.outcome.unwrap_or_default()
-                            )));
-                        }
+                        let holds =
+                            |class: i64| present.as_ref().is_none_or(|p| p.contains(&class));
+                        let classes: Vec<ScenarioEntry> = presets
+                            .land_cover
+                            .classes
+                            .iter()
+                            .filter(|c| holds(c.value))
+                            .map(|c| ScenarioEntry {
+                                class: c.value,
+                                mode: c.mode,
+                                speed_kmh: c.speed_kmh,
+                                label: Some(c.label.clone()),
+                            })
+                            .collect();
                         Some(
-                            run.datasets
+                            profiles
                                 .iter()
-                                .filter_map(|&id| project.dataset(id).ok())
-                                .find(|d| d.class == DataClass::LandCoverMerged)
-                                .ok_or_else(|| {
-                                    Error::invalid("merge land cover wrote no merged land cover")
-                                })?,
+                                .map(|&(name, pick)| {
+                                    let mut scenario = classes.clone();
+                                    if roads.is_some() {
+                                        scenario.extend(
+                                            presets
+                                                .roads
+                                                .rules
+                                                .iter()
+                                                .filter(|r| holds(r.class + 1000))
+                                                .map(|r| {
+                                                    let t = pick(r);
+                                                    ScenarioEntry {
+                                                        class: r.class + 1000,
+                                                        mode: t.mode,
+                                                        speed_kmh: t.speed_kmh,
+                                                        label: Some(r.label.clone()),
+                                                    }
+                                                }),
+                                        );
+                                    }
+                                    (name, scenario)
+                                })
+                                .collect(),
                         )
                     }
-                };
-
-                // The scenarios of the presets, limited to the classes the
-                // merged land cover holds: the WorldCover classes at their
-                // walking speed (off the roads people walk), the OSM road
-                // classes at the speed of each scenario.
-                type Pick = fn(&presets::RoadRule) -> presets::Travel;
-                let profiles: [(&str, Pick); 3] = [
-                    ("walking", |r| r.walking),
-                    ("bicycle", |r| r.bicycle),
-                    ("motorized", |r| r.motorized),
-                ];
-                let scenarios: Option<Vec<(&str, Vec<ScenarioEntry>)>> =
-                    match (&merged, recipe.sources.land_cover_worldcover) {
-                        (Some(merged), true) => {
-                            let present: Option<Vec<i64>> = match &merged.summary {
-                                crate::project::Summary::Raster(p) => p
-                                    .stats
-                                    .values
-                                    .as_ref()
-                                    .map(|v| v.iter().map(|c| c.value).collect()),
-                                _ => None,
-                            };
-                            let holds =
-                                |class: i64| present.as_ref().is_none_or(|p| p.contains(&class));
-                            let classes: Vec<ScenarioEntry> = presets
-                                .land_cover
-                                .classes
-                                .iter()
-                                .filter(|c| holds(c.value))
-                                .map(|c| ScenarioEntry {
-                                    class: c.value,
-                                    mode: c.mode,
-                                    speed_kmh: c.speed_kmh,
-                                    label: Some(c.label.clone()),
-                                })
-                                .collect();
-                            Some(
-                                profiles
-                                    .iter()
-                                    .map(|&(name, pick)| {
-                                        let mut scenario = classes.clone();
-                                        if roads.is_some() {
-                                            scenario.extend(
-                                                presets
-                                                    .roads
-                                                    .rules
-                                                    .iter()
-                                                    .filter(|r| holds(r.class + 1000))
-                                                    .map(|r| {
-                                                        let t = pick(r);
-                                                        ScenarioEntry {
-                                                            class: r.class + 1000,
-                                                            mode: t.mode,
-                                                            speed_kmh: t.speed_kmh,
-                                                            label: Some(r.label.clone()),
-                                                        }
-                                                    }),
-                                            );
-                                        }
-                                        (name, scenario)
-                                    })
-                                    .collect(),
-                            )
-                        }
-                        (Some(_), false) => {
-                            not_ready.push(
+                    (Some(_), false) => {
+                        not_ready.push(
                             "your land cover's classes need a scenario (Analysis › Accessibility)"
                                 .to_owned(),
                         );
-                            None
-                        }
-                        (None, _) => None,
-                    };
-                // The scenarios as tables, to load in Analysis › Accessibility.
-                let scenario_tables = scenarios.is_some() && recipe.default_scenarios;
-                if recipe.default_scenarios && scenarios.is_none() {
-                    manifest.warnings.push(
-                        "no default scenario: they need an ESA WorldCover land cover".to_owned(),
-                    );
-                }
-                if let (Some(scenarios), true) = (&scenarios, scenario_tables) {
-                    for (name, scenario) in scenarios {
-                        let path = work(&format!("scenario_{name}.csv"));
-                        write_scenario(&path, scenario)?;
-                        import(&path, DataClass::Scenario, &["creator", name])?;
+                        None
                     }
+                    (None, _) => None,
+                };
+            // The scenarios as tables, to load in Analysis › Accessibility.
+            let scenario_tables = scenarios.is_some() && recipe.default_scenarios;
+            if recipe.default_scenarios && scenarios.is_none() {
+                manifest
+                    .warnings
+                    .push("no default scenario: they need an ESA WorldCover land cover".to_owned());
+            }
+            if let (Some(scenarios), true) = (&scenarios, scenario_tables) {
+                for (name, scenario) in scenarios {
+                    let path = work(&format!("scenario_{name}.csv"));
+                    write_scenario(&path, scenario)?;
+                    import(&path, DataClass::Scenario, &["creator", name])?;
                 }
-                if facilities.is_none() {
-                    not_ready.push(
-                        "no health facility in the region: import a list (ministry, HeRAMS…)"
-                            .to_owned(),
-                    );
-                }
-                if let (Some(merged), Some(scenarios), Some(facilities)) =
-                    (&merged, scenarios, &facilities)
-                {
-                    // The scenarios share their inputs: one warning each,
-                    // and the first job that fails says why.
-                    let mut seen = std::collections::HashSet::new();
-                    for (name, scenario) in scenarios {
-                        let job = serde_json::json!({
-                            "schema_version": 1,
-                            "dem": dem.file,
-                            "land_cover": merged.file,
-                            "facilities": {"path": facilities.file, "id_field": facility_id},
-                            "scenario": scenario,
-                            "method": "anisotropic",
-                            "direction": "from_facilities",
-                            "neighbourhood": 8,
-                            // Facilities on a barrier are listed, never moved
-                            // (contract 6): the job runs without them.
-                            "facility_issues": "skip"
-                        });
-                        match project.check_named("travel-time", &job) {
-                            Ok(warnings) => {
-                                for w in warnings {
-                                    if seen.insert(w.message.clone()) {
-                                        manifest.warnings.push(w.message);
-                                    }
-                                }
-                                if recipe.default_scenarios {
-                                    project.save_job(
-                                        None,
-                                        "travel-time",
-                                        &format!("Travel time, {name} (Project Creator)"),
-                                        &job,
-                                    )?;
+            }
+            if facilities.is_none() {
+                not_ready.push(
+                    "no health facility in the region: import a list (ministry, HeRAMS…)"
+                        .to_owned(),
+                );
+            }
+            if let (Some(merged), Some(scenarios), Some(facilities)) =
+                (&merged, scenarios, &facilities)
+            {
+                // The scenarios share their inputs: one warning each,
+                // and the first job that fails says why.
+                let mut seen = std::collections::HashSet::new();
+                for (name, scenario) in scenarios {
+                    let job = serde_json::json!({
+                        "schema_version": 1,
+                        "dem": dem.file,
+                        "land_cover": merged.file,
+                        "facilities": {"path": facilities.file, "id_field": facility_id},
+                        "scenario": scenario,
+                        "method": "anisotropic",
+                        "direction": "from_facilities",
+                        "neighbourhood": 8,
+                        // Facilities on a barrier are listed, never moved
+                        // (contract 6): the job runs without them.
+                        "facility_issues": "skip"
+                    });
+                    match project.check_named("travel-time", &job) {
+                        Ok(warnings) => {
+                            for w in warnings {
+                                if seen.insert(w.message.clone()) {
+                                    manifest.warnings.push(w.message);
                                 }
                             }
-                            Err(Error::Cancelled) => return Err(Error::Cancelled),
-                            Err(error) => {
-                                not_ready.push(format!(
-                                    "the {name} travel-time job does not validate: {error}"
-                                ));
-                                break;
+                            if recipe.default_scenarios {
+                                project.save_job(
+                                    None,
+                                    "travel-time",
+                                    &format!("Travel time, {name} (Project Creator)"),
+                                    &job,
+                                )?;
                             }
+                        }
+                        Err(Error::Cancelled) => return Err(Error::Cancelled),
+                        Err(error) => {
+                            not_ready.push(format!(
+                                "the {name} travel-time job does not validate: {error}"
+                            ));
+                            break;
                         }
                     }
                 }
-                // What was asked is there: a missing output is a bug, never
-                // a project that silently lacks it.
-                let mut expected: Vec<(DataClass, Vec<&str>)> =
-                    vec![(DataClass::Zone, vec!["area"])];
-                if lc.is_some() {
-                    expected.push((DataClass::LandCoverMerged, vec!["creator"]));
-                    expected.push((DataClass::LandCoverTable, vec!["creator"]));
+            }
+            // What was asked is there: a missing output is a bug, never
+            // a project that silently lacks it.
+            let mut expected: Vec<(DataClass, Vec<&str>)> = vec![(DataClass::Zone, vec!["area"])];
+            if lc.is_some() {
+                expected.push((DataClass::LandCoverMerged, vec!["creator"]));
+                expected.push((DataClass::LandCoverTable, vec!["creator"]));
+            }
+            if scenario_tables {
+                for (name, _) in &profiles {
+                    expected.push((DataClass::Scenario, vec!["creator", name]));
                 }
-                if scenario_tables {
-                    for (name, _) in &profiles {
-                        expected.push((DataClass::Scenario, vec!["creator", name]));
-                    }
-                }
-                let datasets = project.datasets(None)?;
-                let absent: Vec<String> = expected
-                    .iter()
-                    .filter(|(class, tags)| {
-                        !datasets.iter().any(|d| {
-                            d.class == *class && tags.iter().all(|t| d.tags.iter().any(|d| d == t))
-                        })
+            }
+            let datasets = project.datasets(None)?;
+            let absent: Vec<String> = expected
+                .iter()
+                .filter(|(class, tags)| {
+                    !datasets.iter().any(|d| {
+                        d.class == *class && tags.iter().all(|t| d.tags.iter().any(|d| d == t))
                     })
-                    .map(|(class, tags)| format!("{} [{}]", class.code(), tags.join(" ")))
-                    .collect();
-                if !absent.is_empty() {
-                    return Err(Error::invalid(format!(
-                        "the Project Creator did not produce: {}",
-                        absent.join(", ")
-                    )));
-                }
-                manifest.ready = not_ready.is_empty();
-                manifest.not_ready = not_ready;
-                let text =
-                    serde_json::to_string(&manifest).map_err(|e| Error::invalid(e.to_string()))?;
-                project.set_meta("creator", &text)
-            },
-        )?;
-        Ok((project, manifest))
-    })();
-    let _ = std::fs::remove_dir_all(&staging);
-    result
+                })
+                .map(|(class, tags)| format!("{} [{}]", class.code(), tags.join(" ")))
+                .collect();
+            if !absent.is_empty() {
+                return Err(Error::invalid(format!(
+                    "the Project Creator did not produce: {}",
+                    absent.join(", ")
+                )));
+            }
+            manifest.ready = not_ready.is_empty();
+            manifest.not_ready = not_ready;
+            let text =
+                serde_json::to_string(&manifest).map_err(|e| Error::invalid(e.to_string()))?;
+            project.set_meta("creator", &text)
+        },
+    )?;
+    Ok((project, manifest))
 }

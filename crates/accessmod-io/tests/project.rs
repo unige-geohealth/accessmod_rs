@@ -1034,7 +1034,15 @@ fn recover_cleans_interrupted_work() {
         project.run_record(1).expect("run").status,
         RunStatus::Queued
     );
+    // Outputs the process was writing; not those of a finished run.
+    let runs = project.root().join("runs");
+    for name in [".2.accessmod-tmp-123", "7"] {
+        std::fs::create_dir(runs.join(name)).expect("mkdir");
+        std::fs::write(runs.join(name).join("x.tif"), "x").expect("write");
+    }
     project.recover().expect("recover");
+    assert!(!runs.join(".2.accessmod-tmp-123").exists());
+    assert!(runs.join("7/x.tif").is_file());
     assert_eq!(
         project.run_record(1).expect("run").status,
         RunStatus::Interrupted
@@ -1096,6 +1104,33 @@ fn removal_waits_for_activity_and_queued_runs() {
         let name = e.expect("entry").file_name();
         !name.to_string_lossy().starts_with("p.removed-")
     }));
+}
+
+/// What a killed creation or import left is deleted at startup, projects
+/// and unknown files are not.
+#[test]
+fn interrupted_creations_are_purged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let root = project.root().to_path_buf();
+    let left = [
+        ".creator-91075-1796118822489722000",
+        ".am5-1-2",
+        ".import-1-2",
+        ".accessmod-project-1-2",
+        ".accessmod-demo-1-2",
+    ];
+    for name in left.iter().chain(&["kept", ".kept"]) {
+        std::fs::create_dir(dir.path().join(name)).expect("mkdir");
+        std::fs::write(dir.path().join(name).join("x"), "x").expect("write");
+    }
+    accessmod_io::project::purge_removed(dir.path());
+    for name in left {
+        assert!(!dir.path().join(name).exists(), "{name}");
+    }
+    assert!(dir.path().join("kept/x").is_file());
+    assert!(dir.path().join(".kept/x").is_file());
+    assert!(Project::open(&root).is_ok());
 }
 
 /// A removal whose directory cannot be renamed (as on Windows with a file

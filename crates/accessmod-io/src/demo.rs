@@ -7,11 +7,11 @@
 //! the demo goes through the same imports as a user's files.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::analysis::Cancelled;
 use crate::class::DataClass;
 use crate::error::{Error, Result};
+use crate::output::{Work, WorkDir};
 use crate::project::{ImportOptions, Project};
 use crate::resources::ExecutionSettings;
 
@@ -95,7 +95,7 @@ pub fn create(
         root,
         NAME,
         DESCRIPTION,
-        &files.0.join(DEM),
+        &files.0.path().join(DEM),
         settings,
         cancelled,
         |project| {
@@ -103,7 +103,7 @@ pub fn create(
             for (file, class, tags) in DATASETS {
                 let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
                 project.import(
-                    &files.0.join(file),
+                    &files.0.path().join(file),
                     *class,
                     &tags,
                     &ImportOptions::default(),
@@ -118,7 +118,7 @@ pub fn create(
 
 /// The embedded files written to a directory next to the project, removed
 /// when dropped.
-struct SourceFiles(PathBuf);
+struct SourceFiles(WorkDir);
 
 impl SourceFiles {
     fn write(root: &Path) -> Result<Self> {
@@ -126,25 +126,13 @@ impl SourceFiles {
             Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        let dir = parent.join(format!(
-            ".accessmod-demo-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        std::fs::create_dir_all(&dir).map_err(Error::file(&dir))?;
-        let files = Self(dir);
+        let files = Self(WorkDir::new(&parent, Work::Demo));
+        let dir = files.0.path();
+        std::fs::create_dir_all(dir).map_err(Error::file(dir))?;
         for (name, bytes) in FILES {
-            let path = files.0.join(name);
+            let path = dir.join(name);
             std::fs::write(&path, bytes).map_err(Error::file(&path))?;
         }
         Ok(files)
-    }
-}
-
-impl Drop for SourceFiles {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }

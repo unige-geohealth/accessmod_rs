@@ -37,6 +37,9 @@ pub const SCENARIO_FILE: &str = "scenario.csv";
 /// GeoTIFF block side, cells. Outputs are written one block at a time.
 pub const BLOCK: usize = 256;
 
+/// Mark of a staging directory, between the target's name and the process.
+const STAGING: &str = ".accessmod-tmp-";
+
 /// Output directory being written. Files go to a hidden sibling directory
 /// that replaces the target on [`Staging::commit`]; dropping an uncommitted
 /// staging directory removes it (failure or cancellation).
@@ -66,13 +69,18 @@ impl Staging {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "output".to_owned());
-        let path = parent.join(format!(".{name}.accessmod-tmp-{}", std::process::id()));
+        let path = parent.join(format!(".{name}{STAGING}{}", std::process::id()));
         std::fs::create_dir(&path).map_err(Error::file(&path))?;
         Ok(Self {
             path,
             target: target.to_path_buf(),
             committed: false,
         })
+    }
+
+    /// Whether `name` is the name of a staging directory.
+    pub fn is_one(name: &str) -> bool {
+        name.starts_with('.') && name.contains(STAGING)
     }
 
     /// Staging directory.
@@ -104,6 +112,78 @@ impl Drop for Staging {
             // Best effort: nothing else can be done during unwinding.
             let _ = std::fs::remove_dir_all(&self.path);
         }
+    }
+}
+
+/// What a [`WorkDir`] is for: the start of its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    /// A project being created.
+    Project,
+    /// The files of the demo project.
+    Demo,
+    /// A project file being imported.
+    Import,
+    /// An AccessMod 5 archive being imported.
+    Am5,
+    /// The rasters and vectors of a project made from a region.
+    Creator,
+}
+
+impl Work {
+    const ALL: [Work; 5] = [
+        Work::Project,
+        Work::Demo,
+        Work::Import,
+        Work::Am5,
+        Work::Creator,
+    ];
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Work::Project => ".accessmod-project-",
+            Work::Demo => ".accessmod-demo-",
+            Work::Import => ".import-",
+            Work::Am5 => ".am5-",
+            Work::Creator => ".creator-",
+        }
+    }
+}
+
+/// A uniquely named directory next to a project being made, removed when
+/// dropped (success, error, cancellation or panic) unless renamed before.
+/// What a killed process leaves is told by [`WorkDir::is_one`].
+#[derive(Debug)]
+pub struct WorkDir {
+    path: PathBuf,
+}
+
+impl WorkDir {
+    /// A new name in `parent`; the directory is not created.
+    pub fn new(parent: &Path, work: Work) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        Self {
+            path: parent.join(format!("{}{}-{nanos}", work.prefix(), std::process::id())),
+        }
+    }
+
+    /// Path of the directory (it may not exist yet).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether `name` is the name of such a directory.
+    pub fn is_one(name: &str) -> bool {
+        Work::ALL.iter().any(|w| name.starts_with(w.prefix()))
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        // Best effort: it may never have been created, or was renamed.
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -411,6 +491,27 @@ impl CsvWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_directories_go_with_their_owner_even_on_a_panic() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for work in Work::ALL {
+            let parent = dir.path().to_path_buf();
+            let outcome = std::panic::catch_unwind(move || {
+                let w = WorkDir::new(&parent, work);
+                std::fs::create_dir(w.path()).expect("create");
+                let name = w.path().file_name().expect("name").to_string_lossy();
+                assert!(WorkDir::is_one(&name), "{name}");
+                std::fs::write(w.path().join("x"), "x").expect("write");
+                panic!("killed");
+            });
+            assert!(outcome.is_err());
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 0);
+        for name in ["demo", "creator-1", ".lock", "import-x"] {
+            assert!(!WorkDir::is_one(name), "{name}");
+        }
+    }
 
     #[test]
     fn csv_fields_are_quoted_when_needed() {

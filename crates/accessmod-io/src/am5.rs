@@ -27,6 +27,7 @@ use crate::archive::{self, Limits};
 use crate::class::{DataClass, Kind};
 use crate::error::{Error, Result};
 use crate::grid::GridSpec;
+use crate::output::{Work, WorkDir};
 use crate::project::{Project, check_self_contained, normalize_tags};
 use crate::resources::ExecutionSettings;
 
@@ -555,17 +556,9 @@ pub fn import_archive(
     let parent = target
         .parent()
         .ok_or_else(|| Error::invalid("a project directory needs a parent"))?;
-    let staging = parent.join(format!(
-        ".am5-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    ));
-    let result = archive::extract_plain(archive, &staging, limits, monitor)
-        .and_then(|()| build(archive, &staging, target, name, settings, monitor));
-    let _ = std::fs::remove_dir_all(&staging);
-    result
+    let staging = WorkDir::new(parent, Work::Am5);
+    archive::extract_plain(archive, staging.path(), limits, monitor)?;
+    build(archive, staging.path(), target, name, settings, monitor)
 }
 
 fn build(
