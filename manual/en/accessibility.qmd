@@ -1,0 +1,111 @@
+# Accessibility {#sec-accessibility}
+
+The accessibility analysis computes the travel time between each cell of the map
+and the nearest facility. It takes into account the land cover, the roads, the
+barriers, the slope and the means of transport. It does not use the population:
+to count people by travel time, continue with the zonal statistics.
+
+## What you need {#sec-accessibility-data}
+
+| Data | Class | Required |
+| --- | --- | --- |
+| Elevation of the project | {{< ui class.rDem >}} | Yes, always in a project |
+| Land cover, roads and barriers in one raster | {{< ui class.rLandCoverMerged >}} | Yes (@sec-quick-merge) |
+| Location of the facilities | {{< ui class.vFacility >}} | Yes |
+| Speeds and modes of transport | {{< ui class.tScenario >}} | No: you can enter them |
+
+: Data of the accessibility analysis {#tbl-accessibility-data tbl-colwidths="[40,30,30]"}
+
+## Data input {#sec-accessibility-inputs}
+
+Open {{< ui main_ui_tab_analysis >}} › {{< ui analysis_accessibility_main_tab >}}.
+
+![Data input of the accessibility analysis](img/accessibility-inputs.png){#fig-accessibility-inputs fig-alt="Four fields: merged land cover, scenario table, facilities, identifier"}
+
+- {{< mark 1 >}} {{< ui analysis_select_merged_lc_raster >}}: the newest one is chosen.
+- {{< mark 2 >}} {{< ui analysis_select_scenario_table >}}: a table of speeds you
+  imported, or the one of a previous analysis. Nothing is read from it until you
+  import its content.
+- {{< mark 3 >}} {{< ui analysis_select_health_facility_vector >}}: a *vector* layer,
+  with one point per facility.
+- {{< mark 4 >}} {{< ui analysis_select_health_facility_id_field >}}: the column that
+  holds a different value for each facility.
+
+## Travel scenario {#sec-accessibility-scenario}
+
+The scenario says how people travel on each class of the merged land cover.
+
+![The travel scenario](img/accessibility-scenario.png){#fig-accessibility-scenario fig-alt="The table of classes, with their speed and mode"}
+
+- {{< mark 1 >}} {{< ui analysis_travel_scenario_import_selected_table >}}: copies the
+  speeds and modes of the table chosen in the data input.
+- {{< mark 2 >}} **Speed and mode.** Click a cell to change it. The speed is in
+  km/h on flat ground. The mode is `WALKING`, `BICYCLING` or `MOTORIZED`.
+
+::: {.callout-important}
+A class with a speed of 0 is a barrier: nobody crosses it.
+:::
+
+## Facilities {#sec-accessibility-facilities}
+
+All facilities are selected. Uncheck those you want to leave out, or use the line
+above the table: choose a column, a comparison and a value, then click
+[{{< ui table.select >}}] or [{{< ui table.unselect >}}].
+
+![Selecting the facilities](img/accessibility-facilities.png){#fig-accessibility-facilities fig-alt="Table of facilities with check boxes and a selection line"}
+
+Columns that start with `am` are computed by AccessMod:
+
+| Column | Meaning |
+| --- | --- |
+| `amOnBarrier` | `yes`: the facility is on a barrier, and cannot be reached |
+| `amOnZero` | `yes`: the facility is on a class with a speed of 0 |
+| `amCatLandCover` | Class of the merged land cover at the facility |
+
+: Columns computed by AccessMod {tbl-colwidths="[30,70]"}
+
+A facility on a barrier stops the analysis. Uncheck it, or move it with
+{{< ui main_ui_tab_toolbox >}} › {{< ui tools_map_btn >}}.
+
+## Settings {#sec-accessibility-settings}
+
+![Settings and validation](img/accessibility-settings.png){#fig-accessibility-settings fig-alt="The settings of the analysis, the output datasets and the Compute button"}
+
+- {{< mark 1 >}} {{< ui analysis_settings_type >}}: *anisotropic* uses the slope, from
+  the elevation, to correct the speed on foot and by bicycle. *Isotropic* ignores
+  the slope and the mode.
+- {{< mark 2 >}} {{< ui analysis_settings_travel_direction >}}: going up takes longer
+  than going down, so the direction matters. Choose
+  {{< ui analysis_settings_travel_to_hf >}} for patients who travel to care.
+- {{< mark 3 >}} {{< ui analysis_settings_knight_move >}}: also moves from each cell to
+  eight cells further away. More accurate, and slower.
+- {{< mark 4 >}} {{< ui analysis_settings_max_travel_time >}}: the search stops there.
+  Enter 0 for no limit.
+- {{< mark 5 >}} {{< ui analysis_settings_add_tag >}}: they name the results. Two
+  datasets of a class cannot have the same tags.
+- {{< mark 6 >}} {{< ui srv_analysis_accessibility_validation_output_dataset >}}: what
+  the analysis will create.
+- {{< mark 7 >}} {{< ui analysis_validation_compute_btn >}}: available once everything
+  is valid. Otherwise, the messages above it say what to correct.
+
+## Results {#sec-accessibility-results}
+
+The job runs in the background. When it is done, click
+{{< ui jobs.open_data >}} to see what it created.
+
+![End of the analysis](img/accessibility-done.png){#fig-accessibility-done fig-alt="Window: Accessibility, done"}
+
+| Class | Content | Unit |
+| --- | --- | --- |
+| {{< ui class.rTravelTime >}} | Travel time to the nearest facility | seconds |
+| {{< ui class.rNearest >}} | Number of the nearest facility | |
+| {{< ui class.tScenarioOut >}} | Speeds and modes used | km/h |
+
+: Results of the accessibility analysis {#tbl-accessibility-results tbl-colwidths="[30,50,20]"}
+
+::: {.callout-note}
+AccessMod 5 wrote travel times in whole minutes. AccessMod 6 keeps them in
+seconds, without rounding.
+:::
+
+Cells that cannot be reached within the maximum travel time hold no value.

@@ -1,0 +1,37 @@
+# Welcome {.unnumbered}
+
+AccessMod measures how easily people can reach a service: how long it takes to
+travel to the nearest health facility, how many people a network of facilities
+can serve, and where a new facility would help most. It works for health
+services and for any other network of facilities: schools, shelters, markets,
+water points.
+
+This manual is for people who prepare and interpret these analyses in a ministry
+of health, an agency or a university. You need to be at ease with a spreadsheet.
+Terms of geographic information systems (GIS) are explained when they first
+appear.
+
+::: {.callout-important}
+AccessMod 6 is an **alpha** version, and this manual is being written with it.
+Check your results before you base decisions on them.
+:::
+
+## How to read this manual {.unnumbered}
+
+New to AccessMod? Start with @sec-quick-start: ten minutes, with data included.
+Then read the chapter of the analysis you need.
+
+Names of buttons and fields are in bold, exactly as they appear on the screen.
+"{{< ui main_ui_tab_analysis >}} › {{< ui analysis_accessibility_main_tab >}}" means:
+open the section {{< ui main_ui_tab_analysis >}}, then the tab {{< ui analysis_accessibility_main_tab >}}.
+
+Figures use four signs, always with the same meaning:
+
+| Sign | Meaning |
+| --- | --- |
+| {{< mark 1 >}} a numbered mark | A control, explained under the figure by the item with the same number |
+| A frame | An area holding several controls |
+| An arrow | Drag, from the dot to the arrowhead |
+| A faded area | Not the subject of the figure |
+
+: Signs used in the figures {tbl-colwidths="[30,70]"}

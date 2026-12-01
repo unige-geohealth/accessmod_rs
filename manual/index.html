@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AccessMod 6 manual</title>
+<style>
+body { font: 18px/1.5 system-ui, sans-serif; max-width: 32rem; margin: 15vh auto; padding: 0 1rem; color: #333; background: #fff; }
+a { display: block; padding: .75rem 1rem; margin: .5rem 0; border: 1px solid #ddd; color: #32769e; text-decoration: none; }
+a:hover { background: #f5f5f5; }
+</style>
+<h1>AccessMod 6</h1>
+<!-- languages -->
+<script>
+// The first visit follows the browser; `?choose` always shows the choice.
+if (!location.search.includes("choose")) {
+  const links = [...document.querySelectorAll("a[lang]")];
+  for (const l of navigator.languages) {
+    const link = links.find((a) => a.lang === l.slice(0, 2));
+    if (link) { location.replace(link.href); break; }
+  }
+}
+</script>
+</html>

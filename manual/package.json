@@ -1,0 +1,23 @@
+{
+  "name": "@accessmod/manual",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "AccessMod user manual: Quarto books (en, fr, es) and their screenshots",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "shots": "playwright test -c shots/playwright.config.ts",
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
+    "typecheck": "tsc --noEmit -p shots"
+  },
+  "devDependencies": {
+    "@fontsource/source-sans-3": "5.3.1",
+    "@playwright/test": "1.64.1",
+    "@types/node": "26.6.5",
+    "typescript": "7.0.2"
+  }
+}

@@ -1,0 +1,14 @@
+project:
+  type: book
+lang: en
+metadata-files: [../_common.yml, ../_version.yml]
+book:
+  title: "AccessMod 6 user manual"
+  output-file: accessmod-manual-en
+  repo-subdir: manual/en
+  chapters:
+    - index.qmd
+    - quick-start.qmd
+    - part: "Analyses"
+      chapters:
+        - accessibility.qmd

@@ -8,7 +8,8 @@
   },
   "workspaces": [
     "design_system/design-system",
-    "web"
+    "web",
+    "manual"
   ],
   "scripts": {
     "dev": "sh scripts/dev.sh",
@@ -22,6 +23,10 @@
     "build": "npm -w @accessmod/ui run build && npm -w @accessmod/web run build",
     "e2e": "npm -w @accessmod/web run e2e",
     "check": "npm run typecheck && npm run contrast && npm test && npm run build",
-    "release": "sh scripts/release.sh"
+    "release": "sh scripts/release.sh",
+    "dev:doc": "npm -w @accessmod/manual run dev --",
+    "manual:shots": "npm -w @accessmod/manual run shots --",
+    "manual:check": "npm -w @accessmod/manual run check",
+    "manual:build": "npm -w @accessmod/manual run build"
   }
 }

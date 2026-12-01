@@ -1,0 +1,33 @@
+# Shared by the three books (metadata-files of <lang>/_quarto.yml).
+book:
+  author: "AccessMod team"
+  repo-url: https://github.com/unige-geohealth/accessmod_rs
+  repo-branch: main
+  repo-actions: [edit, issue]
+  downloads: [pdf]
+  search: true
+  page-navigation: true
+number-sections: true
+number-depth: 2
+toc-depth: 2
+crossref:
+  chapters: true
+shortcodes:
+  - ../ui.lua
+filters:
+  - ../figures.lua
+  # Once shortcodes are expanded.
+  - path: ../legend.lua
+    at: post-quarto
+format:
+  html:
+    theme: [cosmo, ../theme.scss]
+    include-after-body: ../switch.html
+    lightbox: true
+    link-external-newwindow: true
+  typst:
+    papersize: a4
+    toc: true
+    mainfont: Source Sans 3
+    font-paths: [../fonts]
+    template-partials: [../typst-show.typ]

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "facility",
+    "en": { "term": "facility", "definition": "A place that provides a service, such as a health centre.", "avoid": ["structure", "health site"] },
+    "fr": { "term": "structure", "definition": "Lieu qui fournit un service, par exemple un centre de santé.", "avoid": ["établissement", "formation sanitaire"] },
+    "es": { "term": "instalación", "definition": "Lugar que presta un servicio, por ejemplo un centro de salud.", "avoid": ["establecimiento", "estructura"] }
+  },
+  {
+    "id": "land-cover",
+    "en": { "term": "land cover", "definition": "What covers the ground in each place: forest, crops, buildings.", "avoid": ["landcover", "land use"] },
+    "fr": { "term": "occupation du sol", "definition": "Ce qui couvre le sol en chaque lieu : forêt, cultures, bâtiments.", "avoid": ["couverture du sol", "utilisation du sol"] },
+    "es": { "term": "cobertura del suelo", "definition": "Lo que cubre el suelo en cada lugar: bosque, cultivos, edificios.", "avoid": ["uso del suelo", "ocupación del suelo"] }
+  },
+  {
+    "id": "raster",
+    "en": { "term": "raster", "definition": "A grid of square cells, each holding a number.", "avoid": ["pixel", "pixels"] },
+    "fr": { "term": "raster", "definition": "Grille de cellules carrées, chacune contenant un nombre.", "avoid": ["pixel", "pixels"] },
+    "es": { "term": "ráster", "definition": "Cuadrícula de celdas, cada una con un número.", "avoid": ["píxel", "píxeles"] }
+  },
+  {
+    "id": "barrier",
+    "en": { "term": "barrier", "definition": "A place nobody crosses, such as a river without a bridge.", "avoid": ["obstacle"] },
+    "fr": { "term": "barrière", "definition": "Lieu infranchissable, par exemple une rivière sans pont.", "avoid": ["obstacle"] },
+    "es": { "term": "barrera", "definition": "Lugar que nadie cruza, por ejemplo un río sin puente.", "avoid": ["obstáculo"] }
+  },
+  {
+    "id": "travel-scenario",
+    "en": { "term": "travel scenario", "definition": "The speed and the mode of transport on each class of land cover.", "avoid": ["travelling scenario", "traveling scenario"] },
+    "fr": { "term": "scénario de voyage", "definition": "Vitesse et mode de transport sur chaque classe d'occupation du sol.", "avoid": ["scénario de déplacement"] },
+    "es": { "term": "escenario de desplazamiento", "definition": "Velocidad y modo de transporte en cada clase de cobertura del suelo.", "avoid": ["escenario de viaje"] }
+  },
+  {
+    "id": "job",
+    "en": { "term": "job", "definition": "A computation, from its start to its results.", "avoid": ["task"] },
+    "fr": { "term": "tâche", "definition": "Un calcul, de son lancement à ses résultats.", "avoid": ["job"] },
+    "es": { "term": "trabajo", "definition": "Un cálculo, desde su inicio hasta sus resultados.", "avoid": ["tarea"] }
+  }
+]

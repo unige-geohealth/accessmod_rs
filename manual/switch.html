@@ -1,0 +1,21 @@
+<!-- The same page in the other published languages (languages.json, written by scripts/build.mjs; none in a preview). -->
+<script>
+(async () => {
+  const at = location.pathname.match(/\/(en|fr|es)\/([^/]*)$/);
+  const bar = document.querySelector("#quarto-sidebar .sidebar-menu-container");
+  if (!at || !bar) return;
+  const response = await fetch("../languages.json").catch(() => null);
+  if (!response?.ok) return;
+  const nav = document.createElement("div");
+  nav.className = "am-languages";
+  for (const [lang, name] of Object.entries(await response.json())) {
+    const a = document.createElement("a");
+    a.href = `../${lang}/${at[2]}`;
+    a.lang = lang;
+    a.textContent = name;
+    if (lang === at[1]) a.setAttribute("aria-current", "true");
+    nav.append(a);
+  }
+  bar.prepend(nav);
+})();
+</script>

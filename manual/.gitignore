@@ -1,0 +1,8 @@
+# Generated: screenshots (npm run manual:shots), fonts and version (scripts/prepare.mjs), books
+*/img/
+/fonts/
+/_version.yml
+/dist/
+/test-results/
+_book/
+.quarto/

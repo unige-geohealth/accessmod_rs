@@ -1,0 +1,82 @@
+# Quick start {#sec-quick-start}
+
+In this chapter you compute the travel time to health facilities in southern
+Malawi, with the demo project included in AccessMod. You do not need any data.
+
+## Find your way {#sec-window}
+
+Open AccessMod. The demo project opens the first time.
+
+![The AccessMod window, with the demo project open](img/quick-start-window.png){#fig-window fig-alt="The AccessMod window in three areas: sections, panels, content"}
+
+- {{< mark 1 >}} **Sections.** {{< ui main_ui_tab_project >}} and
+  {{< ui main_ui_tab_data >}} hold what you work on. {{< ui main_ui_tab_toolbox >}}
+  prepares data, {{< ui main_ui_tab_analysis >}} computes, and
+  {{< ui jobs.nav >}} lists every computation.
+- {{< mark 2 >}} **Panels.** What you can do in this section. Click a title to open
+  its panel.
+- {{< mark 3 >}} **Content.** What you work on: a map, a table, a list.
+
+## Merge the land cover {#sec-quick-merge}
+
+People walk on land, drive on roads and stop at rivers. AccessMod needs one layer
+that says which of these applies in each place: the *merged land cover*. It is a
+*raster*: a grid of square cells, each holding a number. Here, the number is a
+class of land cover or of road.
+
+1. Open {{< ui main_ui_tab_toolbox >}} › {{< ui tools_merge_lc_btn >}}.
+
+![Adding the land cover to the stack](img/merge-land-cover.png){#fig-merge-land-cover fig-alt="The tabs of Merge land cover, and the fields of the first one"}
+
+- {{< mark 1 >}} The four tabs, to follow from left to right.
+- {{< mark 2 >}} {{< ui toolbox_land_cover_select_raster >}}: the layer is already
+  chosen.
+- {{< mark 3 >}} {{< ui toolbox_land_cover_table >}}: the names of its classes.
+- {{< mark 4 >}} {{< ui toolbox_land_cover_add_to_stack_btn >}}: click it. A message
+  confirms the addition; click {{< ui analysis.ok >}}.
+
+2. Open the tab {{< ui toolbox_land_cover_roads_tab >}} and click
+   {{< ui toolbox_land_cover_road_add_btn >}}.
+3. Open the tab {{< ui toolbox_land_cover_barrier_tab >}}. Choose the wetlands and
+   click {{< ui toolbox_land_cover_barrier_add_btn >}}. Do the same for the rivers.
+4. Open the tab {{< ui toolbox_land_cover_merge_tab >}}.
+
+The order of the stack matters: an item covers the items below it, and a barrier
+empties the items below it. Roads cross rivers on bridges, so the barriers go
+below the roads.
+
+5. Drag each barrier below the last road.
+
+![Dragging a barrier below the roads](img/merge-order.png){#fig-merge-order fig-alt="An arrow from a barrier to the last road of the stack"}
+
+![The stack, ready to be merged](img/merge-stack.png){#fig-merge-stack fig-alt="The Merge tab: the ordered stack, the tags and the button"}
+
+- {{< mark 1 >}} {{< ui toolbox_land_cover_merge_items_to_use >}}: the roads, then the
+  barriers, then the land cover.
+- {{< mark 2 >}} {{< ui toolbox_land_cover_merge_tag >}}: enter `merged`. Tags tell
+  your datasets apart.
+- {{< mark 3 >}} {{< ui toolbox_land_cover_merge_btn >}}: click it.
+
+A window follows the job. You can close it: the job goes on.
+
+## Compute the travel time {#sec-quick-travel}
+
+1. Open {{< ui main_ui_tab_analysis >}} › {{< ui analysis_accessibility_main_tab >}}. The
+   data are already chosen.
+2. In the table {{< ui analysis_travel_scenario_processed >}}, enter a speed, in
+   km/h, for each class: for example 5 for `Built_area`, 80 for the main roads. Choose
+   `MOTORIZED` as the mode of the roads.
+3. In {{< ui analysis_settings_max_travel_time >}}, enter `120`.
+4. In {{< ui analysis_settings_add_tag >}}, enter `walk 120`.
+5. Click {{< ui analysis_validation_compute_btn >}}.
+
+## Look at the result {#sec-quick-map}
+
+1. Open {{< ui main_ui_tab_toolbox >}} › {{< ui tools_map_btn >}}.
+2. In {{< ui map.reference_raster >}}, choose the travel time you computed.
+
+![Travel time to the nearest facility, two hours at most](img/accessibility-map.png){#fig-quick-map fig-alt="Map of the travel time: short along the roads, around the facilities"}
+
+Each cell holds the time to reach the nearest facility, shown by a dot. Cells
+without a colour are more than two hours away. @sec-accessibility explains every
+option.
