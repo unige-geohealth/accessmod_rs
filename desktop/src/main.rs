@@ -135,14 +135,28 @@ fn download(app: &AppHandle, event: DownloadEvent<'_>) -> bool {
             *destination = free_path(&dir, Path::new(&name));
             true
         }
-        DownloadEvent::Finished { success, .. } => {
-            if !success {
-                app.dialog()
-                    .message("The download failed.")
-                    .kind(MessageDialogKind::Error)
-                    .title("AccessMod")
-                    .show(|_| {});
-            }
+        DownloadEvent::Finished { path, success, .. } => {
+            // macOS does not tell the path.
+            let name = path.as_deref().and_then(Path::file_name);
+            let (message, kind) = match (success, name) {
+                (true, Some(name)) => (
+                    format!(
+                        "{} is saved in the Downloads folder.",
+                        name.to_string_lossy()
+                    ),
+                    MessageDialogKind::Info,
+                ),
+                (true, None) => (
+                    "The file is saved in the Downloads folder.".to_owned(),
+                    MessageDialogKind::Info,
+                ),
+                (false, _) => ("The download failed.".to_owned(), MessageDialogKind::Error),
+            };
+            app.dialog()
+                .message(message)
+                .kind(kind)
+                .title("AccessMod")
+                .show(|_| {});
             true
         }
         _ => true,

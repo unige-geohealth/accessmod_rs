@@ -1151,6 +1151,12 @@
     "es": "Ningún archivo.",
     "pt": "Nenhum arquivo."
   },
+  "data.archive_download": {
+    "en": "Download of %s started: see your downloads folder.",
+    "fr": "Téléchargement de %s démarré : voir votre dossier de téléchargements.",
+    "es": "Descarga de %s iniciada: consulte su carpeta de descargas.",
+    "pt": "Transferência de %s iniciada: consulte a sua pasta de transferências."
+  },
   "data.archive_incomplete": {
     "en": "Some selected jobs miss inputs; they cannot be replayed from this archive: %s",
     "fr": "Des entrées de jobs sélectionnés manquent ; ils ne pourront pas être rejoués depuis cette archive : %s",

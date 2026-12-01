@@ -315,6 +315,11 @@ function ArchivePanel({
       return archive.name;
     });
   const creating = creation.state.state === "processing";
+  // The browser tells a page nothing of a download but that it was asked.
+  const download = (name: string) => {
+    window.location.href = api.archiveUrl(project, name);
+    setMessages([{ kind: "info", text: f("data.archive_download", name) }]);
+  };
   const remove = (name: string) =>
     act(async () => {
       await api.command("archive.remove", { project, name });
@@ -362,7 +367,7 @@ function ArchivePanel({
           <p className="text-xs text-muted-foreground">
             <T k="data_download_delete_archive" />
           </p>
-          <AmButton block k="data_archive_export" disabled={busy} onClick={() => (window.location.href = api.archiveUrl(project, current.name))} />
+          <AmButton block k="data_archive_export" disabled={busy} onClick={() => download(current.name)} />
           <AmButton block variant="danger" k="data_archive_delete_btn" disabled={busy} onClick={() => void remove(current.name)} />
         </>
       )}

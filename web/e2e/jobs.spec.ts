@@ -60,6 +60,8 @@ test("jobs: runs of every project, details, outputs and exported job", async ({ 
   await page.getByRole("button", { name: "Export archive" }).click();
   const file = await zip;
   expect(file.suggestedFilename()).toMatch(/^e2e-run_.*\.zip$/);
+  await expect(page.getByText(/^Download of e2e-run_.*\.zip started/)).toBeVisible();
+  await shot(page, "data-archive-download");
   const bytes = readFileSync(await file.path());
   expect(bytes.subarray(0, 2).toString()).toBe("PK");
   expect(bytes.includes(Buffer.from("manifest.json"))).toBe(true);
