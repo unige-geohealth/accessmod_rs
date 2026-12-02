@@ -17,7 +17,7 @@
     "dev:server": "sh scripts/dev-server.sh",
     "dev:web": "npm -w @accessmod/web run dev",
     "dev:gallery": "npm -w @accessmod/ui run dev",
-    "typecheck": "npm -w @accessmod/ui run typecheck && npm -w @accessmod/web run typecheck",
+    "typecheck": "npm -w @accessmod/ui run typecheck && npm -w @accessmod/web run typecheck && npm -w @accessmod/site run typecheck && npm -w @accessmod/manual run typecheck",
     "test": "npm -w @accessmod/web test",
     "contrast": "npm -w @accessmod/ui run contrast",
     "visual": "npm -w @accessmod/ui run visual",

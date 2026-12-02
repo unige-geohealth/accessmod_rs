@@ -62,20 +62,21 @@ async function downloads() {
     line.innerHTML = "";
     const link = document.createElement("a");
     link.href = release.url;
-    link.textContent = `Version ${release.version}`;
+    link.textContent = `${release.prerelease ? "Preview" : "Version"} ${release.version}`;
     line.append(link, `, published on ${new Date(release.date).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}.`);
   }
   const yours = await detect();
   const ordered = [...release.platforms].sort((a, b) => Number(b.id === yours) - Number(a.id === yours));
   byId("platforms")?.replaceChildren(...ordered.map((p) => platformBlock(p, p.id === yours)));
   const hero = byId("hero-download");
+  if (hero && release.prerelease) hero.textContent = "Download the preview";
   const mine = release.platforms.find((p) => p.id === yours);
   if (hero instanceof HTMLAnchorElement && mine !== undefined) {
-    hero.textContent = `Download for ${mine.os}`;
+    hero.textContent = release.prerelease ? `Download the preview for ${mine.os}` : `Download for ${mine.os}`;
     hero.href = `#get-${mine.id}`;
   }
   const version = byId("hero-version");
-  if (version) version.textContent = `Version ${release.version}, free and open source. Windows, macOS and Linux.`;
+  if (version) version.textContent = `${release.prerelease ? "Preview" : "Version"} ${release.version}, free and open source. Windows, macOS and Linux.`;
 }
 
 void downloads();

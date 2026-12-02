@@ -101,6 +101,15 @@ p {
   top: 0.75rem;
 }
 
+/* The state of the project, above everything, quiet. */
+
+.status {
+  margin: 0;
+  padding: 0.85rem var(--gutter) 0;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
 /* Header: the name, and plain links. */
 
 .top {

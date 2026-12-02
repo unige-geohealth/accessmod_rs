@@ -1,0 +1,78 @@
+# The site on GitHub Pages: the home page (site/) at the root, the manual
+# (manual/) under /manual/, with its screenshots taken on this build.
+# Runs from main: after a release (its downloads), when the site or the
+# manual changes, or by hand. The github-pages environment deploys main only.
+name: site
+
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ["site/**", "manual/**", ".github/workflows/site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: GDAL and PROJ
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgdal-dev gdal-bin libproj-dev
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # The application the screenshots are taken on: server and client.
+      - run: cargo build -q -p accessmod-cli
+      - run: npm -w @accessmod/web run build
+      - run: npx -w @accessmod/manual playwright install --with-deps chromium
+      - run: npm run manual:shots
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: 1.11.9
+      - run: npm run manual:check
+      - run: npm run manual:build
+      # Downloads of the latest release, then the home page with the manual under it.
+      - run: npm -w @accessmod/site run release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: npm -w @accessmod/site run build
+      - run: cp -R manual/dist site/dist/manual
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: manual-shots
+          path: manual/test-results/
+          retention-days: 7
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
