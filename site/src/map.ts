@@ -13,7 +13,6 @@ interface Meta {
   elevation: { scale: number; offset: number };
   facilities: [number, number][];
   graticule: { label: string; line: [number, number][] }[];
-  ferries: [number, number][][];
 }
 
 type Ring = [number, number][];
@@ -138,14 +137,10 @@ export async function mountMap(frame: HTMLElement, replay: HTMLButtonElement) {
       }),
     );
   }
-  const region = Array.from(travel, (v) => (v === meta.unreached ? 0 : 1));
+  // The country: cells reached on land (at sea, only ferry routes are).
+  const region = Array.from(travel, (v, i) => (v !== meta.unreached && (metres[i] ?? 0) > 0.5 ? 1 : 0));
   const [outline] = contours().size([W, H]).smooth(true).thresholds([0.5])(region);
   if (outline) over.append(element("path", { d: pathOf(outline as unknown as MultiPolygon), fill: "none", stroke: "#000", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
-
-  // Ferries: dashed, they carry the travel time to the islands.
-  for (const line of meta.ferries) {
-    over.append(element("polyline", { points: line.map((p) => p.join(",")).join(" "), fill: "none", stroke: "#000", "stroke-opacity": 0.38, "stroke-width": 0.6, "stroke-dasharray": "2 3", "vector-effect": "non-scaling-stroke" }));
-  }
 
   // What moves: the front of the travel time, the facilities, the clock.
   const front = element("path", { fill: "none", stroke: "#1f4e6b", "stroke-width": 1.4, "vector-effect": "non-scaling-stroke" });

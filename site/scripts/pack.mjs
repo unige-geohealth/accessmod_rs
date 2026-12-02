@@ -59,10 +59,11 @@ const grid = (name) => {
 };
 
 const tt = grid("tt.f32");
-const country = readFileSync(join(tmp, "country.u8"));
-for (let i = 0; i < W * H; i++) if (country[i] === 0) tt[i] = -1;
-writeFileSync(join(out, "travel-time.png"), png(Uint16Array.from(tt, (s) => (s >= 0 ? Math.min(NONE - 1, Math.round(s / UNIT_S)) : NONE))));
 const dem = grid("dem.f32");
+const country = readFileSync(join(tmp, "country.u8"));
+// Outside the country, only the sea is kept: there, a reached cell is a ferry route.
+for (let i = 0; i < W * H; i++) if (country[i] === 0 && !(dem[i] > -9000 && dem[i] <= 0.5)) tt[i] = -1;
+writeFileSync(join(out, "travel-time.png"), png(Uint16Array.from(tt, (s) => (s >= 0 ? Math.min(NONE - 1, Math.round(s / UNIT_S)) : NONE))));
 // Metres × 4 + 400: sea and depressions stay positive; NoData is 0.
 writeFileSync(join(out, "elevation.png"), png(Uint16Array.from(dem, (m) => (m > -9000 ? Math.round((m + 100) * 4) : 0))));
 
@@ -84,8 +85,7 @@ const facilities = rows.map((r) => {
   const v = r.split(",");
   return cell(Number(v[cols.indexOf("X")]), Number(v[cols.indexOf("Y")]));
 });
-const ferries = JSON.parse(readFileSync(join(tmp, "ferries.geojson"), "utf8")).features.map((f) => f.geometry.coordinates.map(([x, y]) => cell(x, y)));
 writeFileSync(
   join(out, "belize.json"),
-  `${JSON.stringify({ width: W, height: H, cell_m: 500, travel_time_unit_s: UNIT_S, unreached: NONE, elevation: { scale: 4, offset: 100 }, facilities, graticule, ferries })}\n`,
+  `${JSON.stringify({ width: W, height: H, cell_m: 500, travel_time_unit_s: UNIT_S, unreached: NONE, elevation: { scale: 4, offset: 100 }, facilities, graticule })}\n`,
 );

@@ -3,17 +3,17 @@
 # facilities (anisotropic, walking off the roads, motorized on them), and the
 # elevation around it, on one UTM 16N grid of 500 m.
 #
-#   sh site/scripts/belize.sh <travel_time_seconds.tif> <dem.tif> <facilities> <country> <ferries>
+#   sh site/scripts/belize.sh <travel_time_seconds.tif> <dem.tif> <facilities> <country>
 #
 # The travel time is the output of a travel-time run on a project made with
 # Project › New from a region (Belize, default walking and motorized
 # scenario); the DEM is Copernicus GLO-90 over the same region, the
 # facilities the HOT OpenStreetMap export, the country its geoBoundaries
-# outline (gbOpen BLZ ADM0, simplified): the travel time is shown inside it;
-# the ferries are the OpenStreetMap ferry routes of the project. Needs GDAL and Node; writes
+# outline (gbOpen BLZ ADM0, simplified): the travel time is shown inside it,
+# and at sea, where only ferry routes are reached. Needs GDAL and Node; writes
 # site/public/belize/ (committed: < 1 MB).
 set -eu
-[ "$#" -eq 5 ] || { echo "usage: $0 <travel_time_seconds.tif> <dem.tif> <facilities> <country> <ferries>" >&2; exit 2; }
+[ "$#" -eq 4 ] || { echo "usage: $0 <travel_time_seconds.tif> <dem.tif> <facilities> <country>" >&2; exit 2; }
 SITE=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$SITE/public/belize"
 TMP=$(mktemp -d)
@@ -36,6 +36,5 @@ gdal_translate -q -ot Float32 -of ENVI "$TMP/dem.tif" "$TMP/dem.f32"
 node "$SITE/scripts/graticule.mjs" > "$TMP/graticule.txt" 2> "$TMP/graticule.counts"
 gdaltransform -s_srs EPSG:4326 -t_srs EPSG:32616 -output_xy < "$TMP/graticule.txt" > "$TMP/graticule.utm"
 ogr2ogr -q -f CSV -t_srs EPSG:32616 -lco GEOMETRY=AS_XY "$TMP/facilities.csv" "$3"
-ogr2ogr -q -f GeoJSON -t_srs EPSG:32616 -simplify 100 -explodecollections -lco COORDINATE_PRECISION=0 "$TMP/ferries.geojson" "$5"
 node "$SITE/scripts/pack.mjs" "$TMP" "$OUT"
 ls -la "$OUT"
