@@ -9,7 +9,8 @@
   "workspaces": [
     "design_system/design-system",
     "web",
-    "manual"
+    "manual",
+    "site"
   ],
   "scripts": {
     "dev": "sh scripts/dev.sh",
@@ -27,6 +28,7 @@
     "dev:doc": "npm -w @accessmod/manual run dev --",
     "manual:shots": "npm -w @accessmod/manual run shots --",
     "manual:check": "npm -w @accessmod/manual run check",
-    "manual:build": "npm -w @accessmod/manual run build"
+    "manual:build": "npm -w @accessmod/manual run build",
+    "dev:site": "npm -w @accessmod/site run dev"
   }
 }

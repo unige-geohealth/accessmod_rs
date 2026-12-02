@@ -1,0 +1,28 @@
+{
+  "name": "@accessmod/site",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "AccessMod home page: product, downloads, manual, science",
+  "license": "LGPL-3.0-or-later",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "release": "node scripts/release.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "5.3.0",
+    "@fontsource-variable/geist-mono": "5.3.0",
+    "d3-contour": "4.0.3"
+  },
+  "devDependencies": {
+    "@types/d3-contour": "3.0.6",
+    "typescript": "7.0.2",
+    "vite": "8.3.5",
+    "@types/node": "26.6.5"
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "version": "6.0.0-alpha.5",
+  "date": "2026-11-23",
+  "prerelease": true,
+  "url": "https://github.com/unige-geohealth/accessmod_rs/releases/tag/v6.0.0-alpha.5",
+  "platforms": [
+    {
+      "id": "mac-arm",
+      "os": "macOS",
+      "name": "macOS, Apple silicon",
+      "target": "aarch64-apple-darwin",
+      "files": [
+        {
+          "name": "AccessMod-6.0.0-alpha.5-aarch64-apple-darwin.dmg",
+          "label": "Disk image (.dmg)",
+          "installer": true,
+          "size": 23632860,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-aarch64-apple-darwin.dmg",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-aarch64-apple-darwin.dmg.sha256"
+        },
+        {
+          "name": "accessmod-6.0.0-alpha.5-aarch64-apple-darwin.tar.gz",
+          "label": "Command line and server (.tar.gz)",
+          "installer": false,
+          "size": 20788828,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-aarch64-apple-darwin.tar.gz",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-aarch64-apple-darwin.tar.gz.sha256"
+        }
+      ]
+    },
+    {
+      "id": "mac-intel",
+      "os": "macOS",
+      "name": "macOS, Intel",
+      "target": "x86_64-apple-darwin",
+      "files": [
+        {
+          "name": "AccessMod-6.0.0-alpha.5-x86_64-apple-darwin.dmg",
+          "label": "Disk image (.dmg)",
+          "installer": true,
+          "size": 24576402,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-apple-darwin.dmg",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-apple-darwin.dmg.sha256"
+        },
+        {
+          "name": "accessmod-6.0.0-alpha.5-x86_64-apple-darwin.tar.gz",
+          "label": "Command line and server (.tar.gz)",
+          "installer": false,
+          "size": 21602352,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-x86_64-apple-darwin.tar.gz",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-x86_64-apple-darwin.tar.gz.sha256"
+        }
+      ]
+    },
+    {
+      "id": "windows",
+      "os": "Windows",
+      "name": "Windows",
+      "target": "x86_64-pc-windows-msvc",
+      "files": [
+        {
+          "name": "AccessMod-6.0.0-alpha.5-x86_64-pc-windows-msvc-setup.exe",
+          "label": "Installer (.exe)",
+          "installer": true,
+          "size": 17114230,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-pc-windows-msvc-setup.exe",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-pc-windows-msvc-setup.exe.sha256"
+        },
+        {
+          "name": "accessmod-6.0.0-alpha.5-x86_64-pc-windows-msvc.zip",
+          "label": "Command line and server (.zip)",
+          "installer": false,
+          "size": 20452477,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-x86_64-pc-windows-msvc.zip",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-x86_64-pc-windows-msvc.zip.sha256"
+        }
+      ]
+    },
+    {
+      "id": "linux-x64",
+      "os": "Linux",
+      "name": "Linux, x86-64",
+      "target": "x86_64-unknown-linux-gnu",
+      "files": [
+        {
+          "name": "AccessMod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.AppImage",
+          "label": "Other distributions (.AppImage)",
+          "installer": true,
+          "size": 103500280,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.AppImage",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.AppImage.sha256"
+        },
+        {
+          "name": "AccessMod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.deb",
+          "label": "Debian, Ubuntu (.deb)",
+          "installer": true,
+          "size": 27668320,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.deb",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.deb.sha256"
+        },
+        {
+          "name": "accessmod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.tar.gz",
+          "label": "Command line and server (.tar.gz)",
+          "installer": false,
+          "size": 23436065,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-x86_64-unknown-linux-gnu.tar.gz.sha256"
+        }
+      ]
+    },
+    {
+      "id": "linux-arm",
+      "os": "Linux",
+      "name": "Linux, ARM64",
+      "target": "aarch64-unknown-linux-gnu",
+      "files": [
+        {
+          "name": "AccessMod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.AppImage",
+          "label": "Other distributions (.AppImage)",
+          "installer": true,
+          "size": 100813320,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.AppImage",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.AppImage.sha256"
+        },
+        {
+          "name": "AccessMod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.deb",
+          "label": "Debian, Ubuntu (.deb)",
+          "installer": true,
+          "size": 27120598,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.deb",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/AccessMod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.deb.sha256"
+        },
+        {
+          "name": "accessmod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.tar.gz",
+          "label": "Command line and server (.tar.gz)",
+          "installer": false,
+          "size": 22906275,
+          "url": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.tar.gz",
+          "sha256": "https://github.com/unige-geohealth/accessmod_rs/releases/download/v6.0.0-alpha.5/accessmod-6.0.0-alpha.5-aarch64-unknown-linux-gnu.tar.gz.sha256"
+        }
+      ]
+    }
+  ]
+}

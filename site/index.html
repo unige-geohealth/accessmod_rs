@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AccessMod: travel time to health services</title>
+    <meta
+      name="description"
+      content="AccessMod models the journey to health facilities over terrain, land cover, roads and barriers, then computes coverage, referral and where new facilities would serve the most people. Free and open source."
+    />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+      <a class="wordmark" href="./">AccessMod</a>
+      <nav aria-label="Site">
+        <a href="#analyses">Analyses</a>
+        <a href="#download">Download</a>
+        <a href="manual/">Manual</a>
+        <a href="#science">Science</a>
+        <a href="https://github.com/unige-geohealth/accessmod_rs">Source code</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="hero-text">
+          <h1>How long does it take to reach care?</h1>
+          <p class="lead">
+            AccessMod models the journey to health facilities on foot, by bicycle and by vehicle, over terrain, land cover,
+            roads and rivers. Then it tells you who is covered, where referral is slow, and where a new facility would serve
+            the most people.
+          </p>
+          <div class="actions">
+            <a class="button" id="hero-download" href="#download">Download</a>
+            <a class="quiet" href="manual/">Read the manual</a>
+          </div>
+          <p class="note" id="hero-version"></p>
+        </div>
+        <figure class="map" id="map">
+          <div class="map-frame" role="img" aria-label="Map of Belize: travel time spreading from 39 health facilities, fast along the roads and slowly over the Maya Mountains, up to six hours."></div>
+          <figcaption>
+            Belize: travel time from 39 health facilities, on foot off the roads and by vehicle on them. Walkers slow down
+            on slopes, so the front runs along the roads and crawls over the Maya Mountains.
+            <button type="button" class="replay" id="replay" hidden>Play again</button>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="block" id="analyses">
+        <div class="intro">
+          <h2>From travel time to planning</h2>
+          <p>
+            Every analysis starts from the same travel-time model, so a result can be traced back to the speeds, the roads
+            and the facilities behind it.
+          </p>
+        </div>
+        <dl class="analyses">
+          <div>
+            <dt>Accessibility</dt>
+            <dd>Travel time to or from the nearest facility, for every place on the map.</dd>
+          </div>
+          <div>
+            <dt>Geographic coverage</dt>
+            <dd>The catchment of each facility, filled up to its capacity, and the people left without care.</dd>
+          </div>
+          <div>
+            <dt>Referral</dt>
+            <dd>Travel time and distance between facilities: every pair, or the closest one.</dd>
+          </div>
+          <div>
+            <dt>Zonal statistics</dt>
+            <dd>The share of each district's population within a given travel time.</dd>
+          </div>
+          <div>
+            <dt>Scaling up</dt>
+            <dd>Where new facilities would cover the most people, under the constraints you set.</dd>
+          </div>
+          <div>
+            <dt>Optimization</dt>
+            <dd>Which existing facilities cover the most people when only some can be kept.</dd>
+          </div>
+        </dl>
+        <p class="aside">
+          The toolbox prepares the data: it merges land cover with roads and barriers, moves people off rivers and lakes,
+          and checks facilities on a map. A new project can start from open data for any region: elevation, land cover,
+          population, roads and rivers.
+        </p>
+      </section>
+
+      <section class="block" id="results">
+        <div class="intro">
+          <h2>The results of AccessMod 5, faster</h2>
+          <p>
+            AccessMod 6 is a rewrite of AccessMod 5, made to run a whole country on an ordinary laptop. Every analysis is
+            tested against AccessMod 5 on its demo project and gives the same results; travel times agree to within
+            10<sup>−15</sup>.
+          </p>
+        </div>
+        <table class="figures">
+          <caption>Time of a full analysis</caption>
+          <thead>
+            <tr>
+              <th scope="col">Analysis</th>
+              <th scope="col">AccessMod 5</th>
+              <th scope="col">AccessMod 6</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Scaling up, demo project</th>
+              <td>39.4 s</td>
+              <td>0.50 s</td>
+            </tr>
+            <tr>
+              <th scope="row">Optimization, 100 facilities</th>
+              <td>58.1 s</td>
+              <td>0.42 s</td>
+            </tr>
+            <tr>
+              <th scope="row">Referral, demo project</th>
+              <td>11.7 s</td>
+              <td>0.23 s</td>
+            </tr>
+            <tr>
+              <th scope="row">Travel time, 16 million cells, memory</th>
+              <td>2059 MB</td>
+              <td>726 MB</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="aside">
+          Medians of three runs on an Apple M1 Pro, AccessMod 5 in its Docker image, without its five seconds of start-up.
+          The scripts and full reports are in the <a href="https://github.com/unige-geohealth/accessmod_rs/tree/main/benchmark">repository</a>.
+        </p>
+      </section>
+
+      <section class="block" id="download">
+        <div class="intro">
+          <h2>Download</h2>
+          <p id="release-line"></p>
+          <p>
+            This is an alpha version, for testing. The installers are not signed yet: on macOS, right-click the application
+            and choose Open the first time; on Windows, choose More info, then Run anyway.
+          </p>
+        </div>
+        <div class="platforms" id="platforms"></div>
+        <div class="aside">
+          <p>From R, for batches of scenarios on a project:</p>
+          <pre><code>remotes::install_github("unige-geohealth/accessmod_rs", subdir = "r")</code></pre>
+        </div>
+      </section>
+
+      <section class="block" id="manual">
+        <div class="intro">
+          <h2>Manual</h2>
+          <p>
+            The manual goes through each screen with the demo data, from a first travel time to every analysis. It is written
+            in English, then translated into French and Spanish.
+          </p>
+        </div>
+        <ul class="links">
+          <li><a href="manual/en/" lang="en">English</a></li>
+          <li><a href="manual/en/accessmod-manual-en.pdf">English, PDF</a></li>
+          <li><span lang="fr">Français</span> <span class="soon">in preparation</span></li>
+          <li><span lang="es">Español</span> <span class="soon">in preparation</span></li>
+        </ul>
+      </section>
+
+      <section class="block" id="science">
+        <div class="intro">
+          <h2>Method and citation</h2>
+          <p>
+            AccessMod finds the fastest route from every cell of a grid to the nearest facility. Walking speeds follow the
+            slope (Tobler's hiking function), bicycles a speed table that also depends on the slope, vehicles the speed of each
+            road class. Rivers and lakes are barriers, unless a road crosses them.
+          </p>
+        </div>
+        <div class="cite">
+          <p>To cite AccessMod:</p>
+          <p class="reference">
+            Ray N, Ebener S. AccessMod 3.0: computing geographic coverage and accessibility to health care services using
+            anisotropic movement of patients. <i>International Journal of Health Geographics</i> 2008; 7: 63.
+            <a href="https://doi.org/10.1186/1476-072X-7-63">doi:10.1186/1476-072X-7-63</a>
+          </p>
+          <p>An article on AccessMod 6 is in preparation.</p>
+          <p>
+            The source code is on <a href="https://github.com/unige-geohealth/accessmod_rs">GitHub</a>, under the GNU
+            Lesser General Public License, version 3 or later.
+          </p>
+        </div>
+      </section>
+
+      <section class="block" id="accessmod5">
+        <div class="intro">
+          <h2>AccessMod 5</h2>
+          <p>
+            AccessMod 5 remains available for the projects built with it. Its data archives open in AccessMod 6 as new
+            projects, with their results.
+          </p>
+        </div>
+        <ul class="links">
+          <li><a href="https://www.accessmod.org">AccessMod 5 website</a></li>
+          <li><a href="https://unige-geohealth.github.io/AccessMod_manual/">AccessMod 5 manual</a></li>
+          <li><a href="https://github.com/unige-geohealth/accessmod/releases">AccessMod 5 releases</a></li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="bottom">
+      <p>
+        AccessMod is developed by the GeoHealth group of the University of Geneva, with the support of the World Health
+        Organization and UNICEF.
+      </p>
+      <p class="credits">
+        Map: elevation from Copernicus GLO-90 (© DLR, produced with Copernicus data), land cover from ESA WorldCover,
+        roads, facilities and the border of Belize © OpenStreetMap contributors (Humanitarian OpenStreetMap Team export, geoBoundaries).
+      </p>
+    </footer>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
