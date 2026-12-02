@@ -5,7 +5,8 @@ what a script can.
 
 ## Reader
 
-An analyst in a ministry of health, an agency or a university: at ease with a
+An analyst in a ministry, an agency, a non-governmental organization or a
+university: at ease with a
 spreadsheet, not necessarily with a GIS. A GIS term is explained at its first
 use, in italics, and in the glossary. No developer vocabulary (JSON, API,
 server, hash) outside the chapter on the command line and R.
@@ -20,6 +21,9 @@ server, hash) outside the chapter on the command line and R.
   `callout-important` (a wrong result, or lost work).
 - One idea per paragraph; about four sentences at most.
 - Adapt the texts of the AccessMod 5 manual to these rules; never paste them.
+- Name the general case: a *facility*, a *service*. Health is an example
+  among others (schools, water points, shelters, emergency response), except
+  where the data are health facilities, as in the demo project.
 - State units: times computed in seconds, entered in minutes, speeds in km/h.
 
 ## Words

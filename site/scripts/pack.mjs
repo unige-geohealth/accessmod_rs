@@ -84,7 +84,8 @@ const facilities = rows.map((r) => {
   const v = r.split(",");
   return cell(Number(v[cols.indexOf("X")]), Number(v[cols.indexOf("Y")]));
 });
+const ferries = JSON.parse(readFileSync(join(tmp, "ferries.geojson"), "utf8")).features.map((f) => f.geometry.coordinates.map(([x, y]) => cell(x, y)));
 writeFileSync(
   join(out, "belize.json"),
-  `${JSON.stringify({ width: W, height: H, cell_m: 500, travel_time_unit_s: UNIT_S, unreached: NONE, elevation: { scale: 4, offset: 100 }, facilities, graticule })}\n`,
+  `${JSON.stringify({ width: W, height: H, cell_m: 500, travel_time_unit_s: UNIT_S, unreached: NONE, elevation: { scale: 4, offset: 100 }, facilities, graticule, ferries })}\n`,
 );

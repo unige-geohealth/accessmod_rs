@@ -13,6 +13,7 @@ interface Meta {
   elevation: { scale: number; offset: number };
   facilities: [number, number][];
   graticule: { label: string; line: [number, number][] }[];
+  ferries: [number, number][][];
 }
 
 type Ring = [number, number][];
@@ -46,11 +47,15 @@ const element = <K extends keyof SVGElementTagNameMap>(name: K, attributes: Reco
   return e;
 };
 
-/** SVG path of polygons in grid coordinates. */
-function pathOf(shape: MultiPolygon): string {
+/** Area of a ring, in cells. */
+const areaOf = (ring: Ring) => Math.abs(ring.reduce((a, [x, y], i) => { const [u, v] = ring[(i + 1) % ring.length] ?? [x, y]; return a + x * v - u * y; }, 0)) / 2;
+
+/** SVG path of polygons in grid coordinates; rings smaller than `least` cells are left out (specks). */
+function pathOf(shape: MultiPolygon, least = 0): string {
   let d = "";
   for (const polygon of shape.coordinates) {
     for (const ring of polygon) {
+      if (least > 0 && areaOf(ring) < least) continue;
       ring.forEach(([x, y], i) => {
         d += `${i === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
       });
@@ -123,11 +128,12 @@ export async function mountMap(frame: HTMLElement, replay: HTMLButtonElement) {
     const major = coast || shape.value % 500 === 0;
     relief.append(
       element("path", {
-        d: pathOf(shape as unknown as MultiPolygon),
+        d: pathOf(shape as unknown as MultiPolygon, 6),
         fill: "none",
         stroke: "#000",
-        "stroke-opacity": coast ? 0.6 : major ? 0.42 : 0.16,
-        "stroke-width": major ? 0.75 : 0.5,
+        // The coast leads; contour lines stay in the background.
+        "stroke-opacity": coast ? 0.62 : major ? 0.2 : 0.09,
+        "stroke-width": coast ? 0.7 : 0.5,
         "vector-effect": "non-scaling-stroke",
       }),
     );
@@ -135,6 +141,11 @@ export async function mountMap(frame: HTMLElement, replay: HTMLButtonElement) {
   const region = Array.from(travel, (v) => (v === meta.unreached ? 0 : 1));
   const [outline] = contours().size([W, H]).smooth(true).thresholds([0.5])(region);
   if (outline) over.append(element("path", { d: pathOf(outline as unknown as MultiPolygon), fill: "none", stroke: "#000", "stroke-width": 1, "vector-effect": "non-scaling-stroke" }));
+
+  // Ferries: dashed, they carry the travel time to the islands.
+  for (const line of meta.ferries) {
+    over.append(element("polyline", { points: line.map((p) => p.join(",")).join(" "), fill: "none", stroke: "#000", "stroke-opacity": 0.38, "stroke-width": 0.6, "stroke-dasharray": "2 3", "vector-effect": "non-scaling-stroke" }));
+  }
 
   // What moves: the front of the travel time, the facilities, the clock.
   const front = element("path", { fill: "none", stroke: "#1f4e6b", "stroke-width": 1.4, "vector-effect": "non-scaling-stroke" });

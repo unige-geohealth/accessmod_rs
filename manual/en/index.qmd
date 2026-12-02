@@ -1,13 +1,12 @@
 # Welcome {.unnumbered}
 
 AccessMod measures how easily people can reach a service: how long it takes to
-travel to the nearest health facility, how many people a network of facilities
-can serve, and where a new facility would help most. It works for health
-services and for any other network of facilities: schools, shelters, markets,
-water points.
+travel to the nearest facility, how many people a network of facilities can
+serve, and where a new facility would help most. A facility can be a clinic, a
+school, a water point, a market, a shelter or an emergency service.
 
-This manual is for people who prepare and interpret these analyses in a ministry
-of health, an agency or a university. You need to be at ease with a spreadsheet.
+This manual is for people who prepare and interpret these analyses in a
+ministry, an agency, a non-governmental organization or a university. You need to be at ease with a spreadsheet.
 Terms of geographic information systems (GIS) are explained when they first
 appear.
 

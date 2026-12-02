@@ -1,9 +1,9 @@
 [
   {
     "id": "facility",
-    "en": { "term": "facility", "definition": "A place that provides a service, such as a health centre.", "avoid": ["structure", "health site"] },
-    "fr": { "term": "structure", "definition": "Lieu qui fournit un service, par exemple un centre de santé.", "avoid": ["établissement", "formation sanitaire"] },
-    "es": { "term": "instalación", "definition": "Lugar que presta un servicio, por ejemplo un centro de salud.", "avoid": ["establecimiento", "estructura"] }
+    "en": { "term": "facility", "definition": "A place that provides a service: a clinic, a school, a water point, a shelter.", "avoid": ["structure", "health site"] },
+    "fr": { "term": "structure", "definition": "Lieu qui fournit un service : un centre de santé, une école, un point d'eau, un abri.", "avoid": ["établissement", "formation sanitaire"] },
+    "es": { "term": "instalación", "definition": "Lugar que presta un servicio: un centro de salud, una escuela, un punto de agua, un refugio.", "avoid": ["establecimiento", "estructura"] }
   },
   {
     "id": "land-cover",
