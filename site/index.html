@@ -33,10 +33,12 @@
     <main id="main">
       <section class="hero">
         <div class="hero-text">
-          <h1>How far is the nearest clinic, school or water point?</h1>
+          <h1 aria-label="How much time does the population need to reach a clinic, a school, a water point, a market or any other service?">
+            <span aria-hidden="true">How much time does the population need to reach <span class="word">a <span id="word">clinic</span>?</span></span>
+          </h1>
           <p class="lead">
-            AccessMod models the journey to a clinic, a school, a water point or any other facility, on foot, by bicycle
-            and by vehicle, over terrain, land cover, roads and rivers. Then it tells you who is covered, where referral is
+            AccessMod measures physical access to services: the time people need to reach a facility on foot, by bicycle
+            or by vehicle, over terrain, land cover, roads and rivers. Then it tells you who is covered, where referral is
             slow, and where a new facility would serve the most people.
           </p>
           <div class="actions">
@@ -141,6 +143,34 @@
           Medians of three runs on an Apple M1 Pro, AccessMod 5 in its Docker image, without its five seconds of start-up.
           The scripts and full reports are in the <a href="https://github.com/unige-geohealth/accessmod_rs/tree/main/benchmark">repository</a>.
         </p>
+      </section>
+
+      <section class="block" id="use">
+        <div class="intro">
+          <h2>In the interface, in scripts, with an assistant</h2>
+          <p>
+            Every action is a command with the same parameters wherever it starts, and every analysis is a job file that
+            can be run again. What you do on screen can be repeated, scripted and checked.
+          </p>
+        </div>
+        <dl class="analyses">
+          <div>
+            <dt>Interface</dt>
+            <dd>On your computer, or on a server shared by a team, in English, French, Spanish and Portuguese.</dd>
+          </div>
+          <div>
+            <dt>Command line</dt>
+            <dd>Job files in, results and a report out: for batches, servers and pipelines.</dd>
+          </div>
+          <div>
+            <dt>R</dt>
+            <dd>Open a project, derive scenarios from a past run and compare them. Experimental.</dd>
+          </div>
+          <div>
+            <dt>AI assistants</dt>
+            <dd>Planned: the same commands for Claude Code and other assistants, through the Model Context Protocol.</dd>
+          </div>
+        </dl>
       </section>
 
       <section class="block" id="download">

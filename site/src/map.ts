@@ -235,7 +235,12 @@ export async function mountMap(frame: HTMLElement, replay: HTMLButtonElement) {
       const p = Math.min(1, Math.max(0, (elapsed - FACILITIES_MS) / SPREAD_MS));
       // Slow at first, so the roads show; then the long walks.
       const t = end * p ** 1.6;
-      if (p >= 1) return finish();
+      if (p >= 1) {
+        finish();
+        // The headline waits for this: one thing moves at a time.
+        frame.dispatchEvent(new Event("played"));
+        return;
+      }
       if (now - last > 33) {
         last = now;
         paint(t);
@@ -247,7 +252,11 @@ export async function mountMap(frame: HTMLElement, replay: HTMLButtonElement) {
     raf = requestAnimationFrame(step);
   };
   replay.addEventListener("click", play);
-  if (still.matches) return finish();
+  if (still.matches) {
+    finish();
+    frame.dispatchEvent(new Event("played"));
+    return;
+  }
   // It plays once it is seen.
   const seen = new IntersectionObserver(
     (entries) => {

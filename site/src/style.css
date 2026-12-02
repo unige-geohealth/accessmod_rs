@@ -19,7 +19,7 @@
   --step-1: 1.4rem;
   --step-2: 1.75rem;
   --step-3: clamp(2rem, 1.4rem + 2vw, 2.75rem);
-  --step-4: clamp(2.5rem, 1.5rem + 3vw, 4.25rem);
+  --step-4: clamp(2.4rem, 1.5rem + 2.5vw, 3.9rem);
 
   --gutter: clamp(1.25rem, 4vw, 4rem);
   --section: clamp(6rem, 12vw, 11rem);
@@ -78,7 +78,7 @@ h1 {
   font-size: var(--step-4);
   line-height: 1.02;
   letter-spacing: -0.035em;
-  max-width: 15ch;
+  max-width: 19ch;
 }
 
 h2 {
@@ -108,6 +108,36 @@ p {
   padding: 0.85rem var(--gutter) 0;
   color: var(--muted);
   font-size: 0.95rem;
+}
+
+/* The service of the headline: typed, its width held. */
+
+.word {
+  display: inline-block;
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* The caret takes no room: the question mark stays against the word. */
+#word {
+  position: relative;
+}
+
+.word.typing #word::after {
+  content: "";
+  position: absolute;
+  right: -0.05em;
+  bottom: 0.12em;
+  width: 0.05em;
+  height: 0.78em;
+  background: var(--accent);
+  animation: caret 1s steps(1) infinite;
+}
+
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
 }
 
 /* Header: the name, and plain links. */

@@ -80,6 +80,55 @@ async function downloads() {
 }
 
 void downloads();
+
+/** The headline names one service after another, typed, and ends on the general case. */
+function typeServices(word: HTMLElement) {
+  const box = word.parentElement ?? word;
+  const words = ["clinic", "school", "water point", "market", "service"];
+  // Its widest form, held: the lines of the headline never move.
+  const widest = Math.max(
+    ...words.map((w) => {
+      word.textContent = w;
+      return box.getBoundingClientRect().width;
+    }),
+  );
+  box.style.minWidth = `${Math.ceil(widest)}px`;
+  word.textContent = words[0] ?? "";
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  return async () => {
+    box.classList.add("typing");
+    for (const next of words.slice(1)) {
+      await pause(1400);
+      for (let n = (word.textContent ?? "").length; n >= 0; n--) {
+        word.textContent = (word.textContent ?? "").slice(0, n);
+        await pause(45);
+      }
+      for (let n = 1; n <= next.length; n++) {
+        word.textContent = next.slice(0, n);
+        await pause(85);
+      }
+    }
+    box.classList.remove("typing");
+  };
+}
 const frame = document.querySelector<HTMLElement>("#map .map-frame");
 const replay = byId("replay");
+const word = byId("word");
+if (word) {
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) word.textContent = "service";
+  else {
+    // Fonts first: the width held is the one of the final type.
+    void document.fonts.ready.then(() => {
+      const type = typeServices(word);
+      // After the map, so that one thing moves at a time; at once when the map is out of sight (a phone).
+      let started = false;
+      const start = () => {
+        if (!started) void type();
+        started = true;
+      };
+      frame?.addEventListener("played", start, { once: true });
+      if (frame && frame.getBoundingClientRect().top > window.innerHeight * 0.6) setTimeout(start, 1500);
+    });
+  }
+}
 if (frame && replay instanceof HTMLButtonElement) void mountMap(frame, replay);
