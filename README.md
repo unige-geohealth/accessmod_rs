@@ -26,6 +26,10 @@ bicycle and motorized scenarios, optional ferries; and an
 [R package](#r). What is done, feature by feature:
 [`docs/coverage.md`](docs/coverage.md).
 
+Website and user manual (preview, under review):
+<https://unige-geohealth.github.io/accessmod_rs/>; the manual is in English
+for now, French and Spanish follow ([`manual/`](manual/README.md)).
+
 AccessMod 5 serves only as the numerical oracle: its outputs validate this
 engine in the tests; its code is not copied.
 
