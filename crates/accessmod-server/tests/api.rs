@@ -1324,6 +1324,21 @@ async fn relocator_flow_through_the_api() {
     assert_eq!(basemap, json!({"maptiler_key": "test-key"}));
 }
 
+/// `project.check` on the demo project: a job whose result is the
+/// verdict, nothing found.
+#[tokio::test]
+async fn the_demo_project_checks_valid() {
+    let s = server(true);
+    let slug = s.demo().await;
+    for quick in [true, false] {
+        let (status, validation) = s
+            .command_done("project.check", json!({"project": slug, "quick": quick}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{validation}");
+        assert_eq!(validation["findings"], json!([]), "{validation}");
+    }
+}
+
 #[tokio::test]
 async fn projects_export_to_a_file_and_import_from_it() {
     let s = server(true);

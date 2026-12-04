@@ -19,10 +19,11 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{DATASETS_DIR, DB_FILE, Project, RUNS_DIR, now};
+use super::{DATASETS_DIR, DB_FILE, Id, Project, RUNS_DIR, now};
 use crate::archive::{self, Entry, Limits, Source};
 use crate::error::{Error, Result};
 use crate::output::{Work, WorkDir};
+use rusqlite::OptionalExtension;
 
 /// `format` of a project file's manifest.
 pub const PACKAGE_FORMAT: &str = "am6p";
@@ -187,11 +188,14 @@ impl Project {
                 .collect::<rusqlite::Result<_>>()
                 .map_err(Error::database(snapshot))?
         };
-        let run_dirs: Vec<String> = {
+        let run_dirs: Vec<(String, String)> = {
             let mut stmt = copy
-                .prepare("SELECT output_dir FROM runs WHERE output_dir != '' ORDER BY id")
+                .prepare(
+                    "SELECT output_dir, analysis FROM runs
+                     WHERE output_dir != '' AND kind = 'analysis' ORDER BY id",
+                )
                 .map_err(Error::database(snapshot))?;
-            stmt.query_map([], |r| r.get(0))
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(Error::database(snapshot))?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(Error::database(snapshot))?
@@ -220,21 +224,15 @@ impl Project {
             }
         }
         if results {
-            // Every file of a run directory: outputs kept only with the run
-            // (e.g. nearest_facility.json) and its report too.
-            for run_dir in &run_dirs {
-                let Ok(dir) = self.resolve_existing(Path::new(run_dir)) else {
-                    continue;
-                };
-                let mut names: Vec<String> = std::fs::read_dir(&dir)
-                    .map_err(Error::file(&dir))?
-                    .flatten()
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect();
-                names.sort();
-                for name in names {
-                    add(&mut entries, format!("{run_dir}/{name}"))?;
+            // The files each run owns: its reports and the outputs it
+            // declares, those kept only with the run (e.g.
+            // nearest_facility.json) too; nothing else its directory holds.
+            for (run_dir, analysis) in &run_dirs {
+                for name in super::validate::run_files(analysis) {
+                    let file = format!("{run_dir}/{name}");
+                    if self.root.join(&file).is_file() {
+                        add(&mut entries, file)?;
+                    }
                 }
             }
         }
@@ -308,6 +306,21 @@ impl Project {
                     [now()],
                 )
                 .map_err(project.db_error())?;
+            // Exactly what this engine writes; the hashes were just checked
+            // against the manifest, the sizes and the rest are checked here.
+            let validation = project.validate_with(super::Level::Full, false, monitor)?;
+            if !validation.is_valid() {
+                let issues = validation
+                    .findings
+                    .iter()
+                    .map(|f| format!("{}: {}", f.subject, f.problem))
+                    .collect();
+                return Err(Error::Validation { issues });
+            }
+            // Cancelled meanwhile: nothing is published.
+            if monitor.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             Ok(())
         })?;
         std::fs::rename(staging, target).map_err(Error::file(target))?;
@@ -375,10 +388,26 @@ impl Project {
         Ok(())
     }
 
-    /// Every ready dataset's file is inside the project and reads nothing
-    /// but itself (as an upload: [`super::check_self_contained`]); no other
+    /// Every dataset is ready (an export writes no other: one being
+    /// imported or deleted would be a deletion `recover` carries out);
+    /// every dataset's file is inside the project and reads nothing but
+    /// itself (as an upload: [`super::check_self_contained`]); no other
     /// file GDAL would read beside a dataset (sidecars) is there.
     fn check_files(&self) -> Result<()> {
+        let unfinished: Option<Id> = self
+            .db
+            .query_row(
+                "SELECT id FROM datasets WHERE state != 'ready' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(self.db_error())?;
+        if let Some(id) = unfinished {
+            return Err(Error::invalid(format!(
+                "dataset {id} is being imported or deleted; a project file holds none"
+            )));
+        }
         let files: Vec<String> = {
             let mut stmt = self
                 .db

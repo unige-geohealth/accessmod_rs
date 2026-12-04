@@ -249,6 +249,7 @@ fn a_region_becomes_a_project_that_computes() {
             .iter()
             .any(|f| f.name == "roads.gpkg" && f.sha256.len() == 64)
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -271,6 +272,7 @@ fn outputs_do_not_depend_on_memory_or_threads() {
             .collect();
         sums.sort();
         digests.push(sums);
+        accessmod_io::fixtures::assert_valid(&project);
     }
     assert_eq!(digests[0], digests[1]);
 }
@@ -347,6 +349,7 @@ fn reference_lattices_and_refusals() {
         .filter(|n| n.starts_with('.'))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// Refusals that must not leave a silent hole: an invalid polygon (the
@@ -535,6 +538,7 @@ fn projects_without_facilities_or_land_cover_say_what_they_lack() {
         .map(|d| d.class)
         .collect();
     assert_eq!(classes.len(), 3, "{classes:?}"); // DEM, outside barrier, zones
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A facility list of your own is kept whole (every feature in the region,
@@ -607,6 +611,7 @@ fn facility_lists_are_kept_whole() {
             .to_string()
             .contains("no field")
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// Ferries (raw-data API tiles, HOT layout) join the roads as class 1008,
@@ -703,6 +708,7 @@ fn ferries_join_the_roads_and_cross_rivers() {
             "{name}: {text}"
         );
     }
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A copy of fixture `name` in `dir` with `value` in every pixel whose
@@ -785,6 +791,7 @@ fn open_sea_without_land_cover_is_a_warning_not_a_missing_tile() {
     // The sea stays NoData in the merged land cover.
     assert_eq!(merged_at(&project, 31.615, 4.853), None);
     assert!(merged_at(&project, 31.6, 4.86).is_some());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// The DEM product publishes no tile over open sea: that extent is sea at
@@ -853,4 +860,5 @@ fn open_sea_without_a_dem_tile_is_at_zero() {
         r.sources.dem_sea = vec![bad];
         assert!(creator::build(&r, &dir.path().join("bad"), &s, Monitor::QUIET).is_err());
     }
+    accessmod_io::fixtures::assert_valid(&project);
 }

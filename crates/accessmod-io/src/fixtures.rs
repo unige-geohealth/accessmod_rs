@@ -267,3 +267,18 @@ pub fn csv_table(path: &Path, key: &str) -> BTreeMap<String, BTreeMap<String, St
     .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     table
 }
+
+/// Panic unless `project` passes the full validation: the success path of
+/// every test that writes a project ends with it, so a record or a file
+/// that the project format does not account for fails where it appears.
+pub fn assert_valid(project: &crate::project::Project) {
+    let validation = project
+        .validate(crate::project::Level::Full, Monitor::QUIET)
+        .expect("validation runs");
+    assert!(
+        validation.is_valid(),
+        "invalid project {}:\n{}",
+        project.root().display(),
+        validation.summary()
+    );
+}

@@ -253,6 +253,32 @@ pub fn output_classes() -> Vec<(&'static str, Vec<crate::class::DataClass>)> {
     outputs.0
 }
 
+/// [`Analysis::OUTPUTS`] of the analysis named `name`; `None` when there is
+/// none.
+pub fn outputs_of(name: &str) -> Option<&'static [Output]> {
+    struct Outputs;
+    impl ForAnalysis for Outputs {
+        type Output = &'static [Output];
+        fn call<A: Analysis>(self) -> &'static [Output] {
+            A::OUTPUTS
+        }
+    }
+    by_name(name, Outputs)
+}
+
+/// Whether `job` is a valid job document of the analysis named `name`
+/// (types only, inputs not read).
+pub fn parses_as_job(name: &str, job: &str) -> bool {
+    struct Parses<'a>(&'a str);
+    impl ForAnalysis for Parses<'_> {
+        type Output = bool;
+        fn call<A: Analysis>(self) -> bool {
+            A::Job::from_json(self.0).is_ok()
+        }
+    }
+    by_name(name, Parses(job)).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

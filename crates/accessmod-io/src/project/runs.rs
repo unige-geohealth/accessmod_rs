@@ -815,6 +815,18 @@ impl Project {
                 record.status.name()
             )));
         }
+        // A directory reached through a link (a project file may hold
+        // one): refused before anything is removed.
+        let dir = Path::new(&record.output_dir);
+        if !record.output_dir.is_empty()
+            && std::fs::symlink_metadata(self.root.join(dir)).is_ok()
+            && !self.owns_dir(dir)
+        {
+            return Err(Error::invalid(format!(
+                "run {id}: {} is reached through a link; nothing removed",
+                record.output_dir
+            )));
+        }
         if outputs {
             // Every output is checked before any is removed.
             for &dataset in &record.datasets {
@@ -849,12 +861,40 @@ impl Project {
                     |r| r.get(0),
                 )
                 .map_err(self.db_error())?;
-            if kept == 0 {
-                let dir = self.resolve(Path::new(&record.output_dir))?;
-                match std::fs::remove_dir_all(&dir) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(Error::file(&dir)(e)),
+            let dir = self.resolve(Path::new(&record.output_dir))?;
+            // Only the project's own directory, never through a link.
+            if !self.owns_dir(Path::new(&record.output_dir)) {
+                // Nothing there, or nothing of this project.
+            } else if kept == 0 {
+                std::fs::remove_dir_all(&dir).map_err(Error::file(&dir))?;
+            } else {
+                // The datasets stay; the files only the run accounted for go
+                // with it: its reports and the outputs it declares, kept
+                // with the run.
+                let owned = super::validate::run_files(&record.analysis);
+                let entries = std::fs::read_dir(&dir)
+                    .map_err(Error::file(&dir))?
+                    .flatten()
+                    .collect::<Vec<_>>();
+                for entry in entries {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !owned.contains(&name) {
+                        continue;
+                    }
+                    let file = format!("{}/{name}", record.output_dir);
+                    let dataset: bool = self
+                        .db
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM datasets
+                             WHERE file = ?1 OR file || '.ovr' = ?1)",
+                            [&file],
+                            |r| r.get(0),
+                        )
+                        .map_err(self.db_error())?;
+                    if !dataset && entry.file_type().is_ok_and(|t| t.is_file()) {
+                        let path = entry.path();
+                        std::fs::remove_file(&path).map_err(Error::file(&path))?;
+                    }
                 }
             }
         }

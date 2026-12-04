@@ -28,6 +28,7 @@ mod db;
 mod import;
 mod package;
 mod runs;
+mod validate;
 
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,9 +41,10 @@ pub use archives::{ARCHIVES_DIR, ArchiveInfo, ArchivedDataset, ArchivedRun, DATA
 pub use import::{ImportOptions, check_self_contained, resampling};
 pub use package::{PACKAGE_EXTENSION, PACKAGE_FORMAT, PackageContent};
 pub use runs::{RunError, RunKind, RunRecord, RunStatus};
+pub use validate::{Finding, Level, Validation};
 
 use crate::analysis::Cancelled;
-use crate::class::{DataClass, Kind};
+use crate::class::DataClass;
 use crate::error::{Error, Result};
 use crate::grid::GridSpec;
 use crate::output::{Staging, Work, WorkDir};
@@ -627,6 +629,16 @@ impl Project {
         Ok(self.root.join(relative))
     }
 
+    /// Whether `relative` is a directory of the project itself: its real
+    /// path is where it is named, no link on the way.
+    pub(crate) fn owns_dir(&self, relative: &Path) -> bool {
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        match (real(&self.root), real(&self.root.join(relative))) {
+            (Some(root), Some(dir)) => dir.is_dir() && dir == root.join(relative),
+            _ => false,
+        }
+    }
+
     /// [`Project::resolve`] of an existing file, checked to stay inside the
     /// project once symbolic links are resolved: what is read for a client
     /// (archives, downloads) never leaves the project.
@@ -844,6 +856,15 @@ impl Project {
                 "dataset {id} is read by run {reader}: remove it once that run ends"
             )));
         }
+        // Files are moved and deleted only in the project's own
+        // directory, never through a link (a project file may hold one).
+        let parent = Path::new(&record.file).parent().unwrap_or(Path::new(""));
+        if self.root.join(parent).exists() && !self.owns_dir(parent) {
+            return Err(Error::invalid(format!(
+                "dataset {id}: {} is reached through a link; nothing removed",
+                record.file
+            )));
+        }
         // Claim the row first: two removals cannot both proceed, and an
         // interrupted one is finished by `recover`. Atomic with the reader
         // check: a run recording this dataset as an input (`link_inputs`)
@@ -1017,12 +1038,7 @@ impl Project {
             )
             .map_err(self.db_error())?;
         let id = self.db.last_insert_rowid();
-        let extension = match class.kind() {
-            Kind::Raster => "tif",
-            Kind::Vector => "fgb",
-            Kind::Table => "csv",
-            Kind::Config => "json",
-        };
+        let extension = validate::extension(class.kind());
         let file = format!("{DATASETS_DIR}/{id}.{extension}");
         self.db
             .execute(
@@ -1090,6 +1106,10 @@ impl Project {
             .any(|(n, _)| *n == analysis)
         {
             return Err(Error::invalid(format!("no analysis named {analysis:?}")));
+        }
+        // A draft may be incomplete, but it is a JSON object.
+        if !document.is_object() {
+            return Err(Error::invalid("a job document is a JSON object"));
         }
         let text = serde_json::to_string(document).map_err(|e| Error::invalid(e.to_string()))?;
         let id = match id {

@@ -135,6 +135,19 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Check that the project is exactly what this engine writes: its
+    /// database, every record, every file (sizes, SHA-256, grid). Exits 1
+    /// when anything is wrong, listing each problem.
+    Check {
+        #[command(flatten)]
+        project: ProjectArg,
+        /// The database only (schema, integrity, links, metadata).
+        #[arg(long)]
+        quick: bool,
+        /// Print a JSON document on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// After a crash: remove half-done imports and deletions, mark unfinished
     /// runs interrupted. Refused while an import or a run is in progress.
     Recover {
@@ -442,6 +455,32 @@ pub fn run(command: Command, cancel: &Cancel) -> Result<(), Failure> {
                 }
             }
             Ok(())
+        }
+        Command::Check {
+            project,
+            quick,
+            json,
+        } => {
+            let project = open(&project.project, json)?;
+            let level = if quick {
+                accessmod_io::project::Level::Quick
+            } else {
+                accessmod_io::project::Level::Full
+            };
+            let validation =
+                monitored(cancel, |m| project.validate(level, m)).map_err(|e| fail(&e, json))?;
+            if json {
+                print_value(&validation);
+            } else if validation.is_valid() {
+                println!("valid");
+            } else {
+                eprintln!("{}", validation.summary());
+            }
+            if validation.is_valid() {
+                Ok(())
+            } else {
+                Err(Failure { code: 1 })
+            }
         }
         Command::Recover { project } => {
             let project = open(&project.project, false)?;

@@ -43,6 +43,11 @@ Code style, Rust and TypeScript, is in [`STYLE.md`](STYLE.md).
 - **Every action is a command** in the server registry (parameter schema,
   role, `Result`); the HTTP API, the CLI and a future MCP dispatch it
   ([`docs/ui.md`](docs/ui.md), "Commands").
+- **Projects prove they are valid**: `Project::validate` says whether a
+  project is exactly what this engine writes (schema, records, every file
+  accounted for, sizes, hashes, grid). Every test that writes a project
+  ends with `fixtures::assert_valid`; a new record, file or naming
+  pattern goes into the validator first, never around it.
 - **National scale**: a preview, a table or a legend never reads a whole
   grid or layer; overviews, statistics, tiles and paged queries do
   ([`docs/ui.md`](docs/ui.md), "Scale").
@@ -119,6 +124,7 @@ cargo run -p accessmod-cli -- travel-time run --job job.json --json
 cargo run -p accessmod-cli -- referral run --job referral.json --json
 cargo run -p accessmod-cli -- project init p --dem dem.tif --name Demo
 cargo run -p accessmod-cli -- project demo demo   # the demo project (AM5 sample data, tagged demo)
+cargo run -p accessmod-cli -- project check --project p   # valid or not: database, records, files (--quick: database only)
 cargo run -p accessmod-cli -- dataset import lc.tif --class rLandCover --tags base --project p
 cargo run -p accessmod-cli -- project run travel-time --job job.json --project p   # paths relative to p
 sh benchmark/travel-time/run.sh 1000 2000   # benchmark vs AccessMod 5 (Docker), writes report.md
@@ -222,7 +228,7 @@ determinism, memory budget, cancellation and error messages included.
 | `run.json` (`Report`, `Execution`), fingerprints, warnings | `accessmod_io::report` |
 | `prepare` / `run` contract driven by the CLI and `accessmod serve`, progress (`Monitor`), registry of analyses (`for_each`) | `accessmod_io::analysis` |
 | Test inputs, oracle paths, running a job | `accessmod_io::fixtures` (feature `fixtures`), `accessmod-core/tests/common` |
-| Project: SQLite metadata, import on the project grid, datasets (classes, tags, summaries), saved jobs, runs registering their outputs, paths confined to the project | `accessmod_io::project` |
+| Project: SQLite metadata, import on the project grid, datasets (classes, tags, summaries), saved jobs, runs registering their outputs, paths confined to the project; validation (`Project::validate`: every record and file accounted for) | `accessmod_io::project` |
 
 Rules:
 

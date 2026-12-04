@@ -160,6 +160,7 @@ fn archive_imports_with_classes_tags_and_report() {
     for (minutes, seconds) in am5_minutes.iter().zip(&seconds) {
         assert_eq!(minutes.map(|m| m * 60.0), *seconds);
     }
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -229,6 +230,7 @@ fn imported_inputs_equal_the_demo_and_run() {
         .run_named("travel-time", &job, &[], false, &settings, Monitor::QUIET)
         .expect("run");
     assert_eq!(record.status, RunStatus::Done, "{:?}", record.outcome);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -360,6 +362,7 @@ fn grass_names_beside_the_data_win() {
         "{:?}",
         report.warnings
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// Without a GRASS name beside the data, a class this engine has not
@@ -389,6 +392,7 @@ fn names_of_unused_classes_read_as_the_next_label() {
         .expect("datasets");
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].tags, ["bridge", "x"]);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A dataset directory without its main file (a shapefile without
@@ -420,6 +424,7 @@ fn archives_zipped_from_a_folder_import_too() {
     );
     let (project, _) = import(&nested, &dir.path().join("p")).expect("import");
     assert_eq!(project.datasets(None).unwrap().len(), 9);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// The whole archive of the AccessMod 5 demo project, when
@@ -460,4 +465,5 @@ fn full_archive_imports() {
         "{:?}",
         report.skipped
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }

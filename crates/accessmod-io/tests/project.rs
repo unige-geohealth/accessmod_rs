@@ -94,6 +94,18 @@ fn project_with_inputs(dir: &Path) -> Project {
     project
 }
 
+/// The subjects of what the full validation of `project` finds, with each
+/// problem.
+fn findings(project: &Project) -> Vec<(String, String)> {
+    project
+        .validate(accessmod_io::project::Level::Full, Monitor::QUIET)
+        .expect("validation runs")
+        .findings
+        .into_iter()
+        .map(|f| (f.subject, f.problem))
+        .collect()
+}
+
 fn travel_time_job() -> serde_json::Value {
     json!({
         "schema_version": 1,
@@ -156,6 +168,7 @@ fn create_import_and_reopen() {
             .len(),
         1
     );
+    accessmod_io::fixtures::assert_valid(&again);
 }
 
 #[test]
@@ -190,6 +203,7 @@ fn tags_name_datasets_uniquely_per_class() {
         .expect("other class");
     let retagged = project.retag(2, &tags(&["base 2024"])).expect("retag");
     assert_eq!(retagged.tags, ["base", "2024"]);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A shapefile declares "Polygon" for polygons and multipolygons alike
@@ -242,6 +256,7 @@ fn shapefiles_mixing_single_and_multi_parts_import() {
     };
     assert_eq!(summary.features, 2);
     assert_eq!(summary.geometry, "Multi Polygon");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 fn fixtures_polygon(c0: f64, r0: f64, c1: f64, r1: f64) -> String {
@@ -310,6 +325,7 @@ fn imports_check_lattice_and_geometry() {
             &|| false,
         )
         .expect("zones");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -347,6 +363,7 @@ fn smaller_raster_is_padded_with_nodata() {
             );
         }
     }
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -481,6 +498,7 @@ fn run_registers_outputs_as_datasets() {
     // A removed input leaves the run's inputs.
     project.remove_dataset(3).expect("remove facilities");
     assert_eq!(project.run_record(1).expect("run").inputs, [1, 2]);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// Runs queued or running when the project is exported (the export's own
@@ -515,12 +533,14 @@ fn project_files_leave_unfinished_runs_out() {
         Monitor::QUIET,
     )
     .expect("import");
+    accessmod_io::fixtures::assert_valid(&copy);
     let runs = copy.runs().expect("runs");
     assert_eq!(
         runs.iter().map(|r| r.id).collect::<Vec<_>>(),
         [run.id],
         "{runs:?}"
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A project restored at the path of one removed is another: its file keeps
@@ -588,6 +608,7 @@ fn project_files_round_trip_with_or_without_results() {
         Monitor::QUIET,
     )
     .expect("import");
+    accessmod_io::fixtures::assert_valid(&copy);
     assert_eq!(copy.info().expect("info").name, "Demo");
     assert_eq!(
         copy.datasets(None).expect("list"),
@@ -623,6 +644,7 @@ fn project_files_round_trip_with_or_without_results() {
         Monitor::QUIET,
     )
     .expect("import");
+    accessmod_io::fixtures::assert_valid(&copy);
     let kept: Vec<i64> = copy
         .datasets(None)
         .expect("list")
@@ -793,6 +815,23 @@ fn project_files_round_trip_with_or_without_results() {
     .expect_err("summary");
     assert!(err.to_string().contains("summary of dataset 3"), "{err}");
     assert!(!dir.path().join("bad").exists());
+    // A dataset being deleted: `recover` would delete its file.
+    rusqlite::Connection::open(dir.path().join("light/project.sqlite"))
+        .and_then(|c| c.execute("UPDATE datasets SET state = 'deleting' WHERE id = 2", []))
+        .expect("deleting");
+    let deleting = repack(&[], None);
+    let err = Project::import_package(
+        &deleting,
+        &dir.path().join("bad"),
+        Limits::default(),
+        Monitor::QUIET,
+    )
+    .expect_err("deleting");
+    assert!(
+        err.to_string().contains("being imported or deleted"),
+        "{err}"
+    );
+    assert!(!dir.path().join("bad").exists());
     // No staging directory left behind.
     assert!(
         std::fs::read_dir(dir.path())
@@ -800,6 +839,7 @@ fn project_files_round_trip_with_or_without_results() {
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().starts_with(".import-"))
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A project file keeps its database consistent: without results, the run
@@ -879,9 +919,467 @@ fn project_files_keep_their_database_consistent() {
             Monitor::QUIET,
         )
         .expect("import");
+        accessmod_io::fixtures::assert_valid(&copy);
         let inputs = copy.run_record(reader.id).expect("run").inputs;
         assert_eq!(inputs.contains(&output.id), results, "{inputs:?}");
     }
+    accessmod_io::fixtures::assert_valid(&project);
+}
+
+/// The full validation names every record and file the project format does
+/// not allow, each with its subject.
+#[test]
+fn validation_reports_what_the_format_does_not_allow() {
+    use accessmod_io::project::Level;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let run = project
+        .run_named(
+            "travel-time",
+            &travel_time_job(),
+            &[],
+            false,
+            &settings(64 << 20, 1),
+            Monitor::QUIET,
+        )
+        .expect("run");
+    accessmod_io::fixtures::assert_valid(&project);
+    let quick = project
+        .validate(Level::Quick, Monitor::QUIET)
+        .expect("quick");
+    assert!(quick.is_valid(), "{}", quick.summary());
+    let (output, other) = (run.datasets[0], run.datasets[1]);
+
+    let root = project.root();
+    std::fs::write(root.join("datasets/99.tif"), "x").expect("orphan");
+    std::fs::write(root.join("notes.txt"), "x").expect("stray");
+    std::fs::write(root.join(format!("runs/{}/extra.csv", run.id)), "x").expect("extra");
+    let db = rusqlite::Connection::open(root.join("project.sqlite")).expect("db");
+    db.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF;
+         UPDATE datasets SET tags = '[\"base map\"]', tags_key = 'base map' WHERE id = 2;
+         UPDATE datasets SET preview = '{{' WHERE id = 3;
+         UPDATE datasets SET sha256 = '00' WHERE id = {output};
+         UPDATE datasets SET class = 'rNothing' WHERE id = {other};
+         INSERT INTO run_inputs (run, dataset) VALUES ({run}, 999);
+         INSERT INTO jobs (analysis, name, document, updated) VALUES ('nothing', 'j', '[]', 0);
+         UPDATE runs SET job = '{{}}' WHERE id = {run};",
+        run = run.id
+    ))
+    .expect("damage");
+    drop(db);
+
+    let found = findings(&project);
+    let expected = [
+        ("datasets/99.tif", "no record"),
+        ("notes.txt", "no record"),
+        (&format!("runs/{}/extra.csv", run.id) as &str, "no record"),
+        ("dataset 2", "not normalised"),
+        ("dataset 3", "invalid summary"),
+        (
+            &format!("dataset {output}"),
+            "differs from the one registered",
+        ),
+        (&format!("dataset {other}"), "unknown class"),
+        ("database", "points at a missing datasets"),
+        ("saved job 1", "no analysis"),
+        ("saved job 1", "not a JSON object"),
+        (&format!("run {}", run.id), "not a travel-time job"),
+    ];
+    for (subject, problem) in expected {
+        assert!(
+            found
+                .iter()
+                .any(|(s, p)| s == subject && p.contains(problem)),
+            "{subject}: {problem} not in {found:#?}"
+        );
+    }
+    assert_eq!(found.len(), expected.len(), "{found:#?}");
+    // The quick check reads the database only.
+    let quick = project
+        .validate(Level::Quick, Monitor::QUIET)
+        .expect("quick");
+    assert_eq!(
+        quick
+            .findings
+            .iter()
+            .map(|f| f.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["database"]
+    );
+}
+
+/// A DEM that defines no grid and a schema of another engine are findings,
+/// never an error that hides them.
+#[test]
+fn validation_reports_a_broken_dem_and_a_foreign_schema() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    // SQLite keeps a value of any type in any column: a finding too.
+    rusqlite::Connection::open(project.root().join("project.sqlite"))
+        .and_then(|c| {
+            c.execute_batch(
+                "UPDATE datasets SET bytes = 'many' WHERE id = 3;
+                 UPDATE datasets SET origin = CAST(X'FF' AS TEXT) WHERE id = 2;",
+            )
+        })
+        .expect("text size, invalid UTF-8");
+    assert!(
+        findings(&project)
+            .iter()
+            .any(|(s, p)| s == "dataset 2" && p.starts_with("origin holds")),
+        "{:?}",
+        findings(&project)
+    );
+    assert!(
+        findings(&project)
+            .iter()
+            .any(|(s, p)| s == "dataset 3" && p.starts_with("bytes holds a value of another type")),
+        "{:?}",
+        findings(&project)
+    );
+    std::fs::write(project.root().join("datasets/1.tif"), "not a raster").expect("dem");
+    let found = findings(&project);
+    assert!(
+        found
+            .iter()
+            .any(|(s, p)| s == "dataset 1" && p.contains("not a supported file")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|(_, p)| !p.contains(&dir.path().display().to_string())),
+        "a server path in {found:?}"
+    );
+    rusqlite::Connection::open(project.root().join("project.sqlite"))
+        .and_then(|c| c.execute_batch("ALTER TABLE runs ADD COLUMN extra TEXT;"))
+        .expect("schema");
+    assert_eq!(
+        findings(&project)
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>(),
+        ["database"]
+    );
+}
+
+/// Two datasets on one file, a raster that is not a GeoTIFF, and a project
+/// directory that is a link (whose content is never listed) are findings.
+#[test]
+fn validation_reports_shared_files_foreign_formats_and_links() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let root = project.root().to_path_buf();
+    // A vector written where the land cover raster was.
+    std::fs::copy(root.join("datasets/3.fgb"), root.join("datasets/2.tif")).expect("copy");
+    rusqlite::Connection::open(root.join("project.sqlite"))
+        .and_then(|c| {
+            c.execute_batch(
+                "INSERT INTO datasets (class, tags, tags_key, file, state, origin, sha256, bytes,
+                     preview, created)
+                 SELECT class, '[\"again\"]', 'again', file, state, origin, sha256, bytes,
+                     preview, created FROM datasets WHERE id = 3;",
+            )
+        })
+        .expect("shared");
+    let found = findings(&project);
+    assert!(
+        found
+            .iter()
+            .any(|(s, p)| s == "dataset 2" && p.contains("not GTiff")),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(s, p)| s == "dataset 4" && p.contains("also dataset 3's")),
+        "{found:?}"
+    );
+    #[cfg(unix)]
+    {
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir(&outside).expect("dir");
+        std::fs::write(outside.join("secret-name.txt"), "x").expect("secret");
+        std::fs::rename(root.join("datasets"), dir.path().join("datasets-moved")).expect("move");
+        std::os::unix::fs::symlink(&outside, root.join("datasets")).expect("link");
+        let found = findings(&project);
+        assert!(found.iter().any(|(s, _)| s == "datasets"), "{found:?}");
+        assert!(
+            found
+                .iter()
+                .all(|(s, p)| !s.contains("secret-name") && !p.contains("secret-name")),
+            "{found:?}"
+        );
+    }
+}
+
+/// A run output has one spelling: a second record naming it through `./`
+/// is reported, not taken for another file.
+#[test]
+fn validation_reports_an_output_spelled_twice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let run = project
+        .run_named(
+            "travel-time",
+            &travel_time_job(),
+            &[],
+            false,
+            &settings(64 << 20, 1),
+            Monitor::QUIET,
+        )
+        .expect("run");
+    accessmod_io::fixtures::assert_valid(&project);
+    let id: i64 = rusqlite::Connection::open(project.root().join("project.sqlite"))
+        .and_then(|c| {
+            c.execute(
+                "INSERT INTO datasets (class, tags, tags_key, file, state, origin, sha256, bytes,
+                     preview, created)
+                 SELECT class, '[\"again\"]', 'again',
+                     replace(file, '/' || json_extract(origin, '$.file'),
+                         '/./' || json_extract(origin, '$.file')),
+                     state, json_set(origin, '$.file', './' || json_extract(origin, '$.file')),
+                     sha256, bytes, preview, created
+                 FROM datasets WHERE run = ?1 ORDER BY id LIMIT 1",
+                [run.id],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .expect("spelled twice");
+    let found = findings(&project);
+    assert!(
+        found
+            .iter()
+            .any(|(s, p)| *s == format!("dataset {id}") && p.contains("not a file name")),
+        "{found:?}"
+    );
+    // A deletion naming another dataset's file; outputs of a run that
+    // failed.
+    let deleting: i64 = rusqlite::Connection::open(project.root().join("project.sqlite"))
+        .and_then(|c| {
+            c.execute(
+                "INSERT INTO datasets (class, tags, tags_key, file, state, origin, sha256, bytes,
+                     preview, created)
+                 SELECT class, '[\"gone\"]', 'gone', file, 'deleting', origin, sha256, bytes,
+                     preview, created FROM datasets WHERE id = 3",
+                [],
+            )?;
+            c.execute("UPDATE runs SET status = 'failed' WHERE id = ?1", [run.id])?;
+            Ok(c.last_insert_rowid())
+        })
+        .expect("deleting");
+    let found = findings(&project);
+    assert!(
+        found
+            .iter()
+            .any(|(s, p)| *s == format!("dataset {deleting}") && p.contains("also dataset 3's")),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|(_, p)| p.contains("which is failed")),
+        "{found:?}"
+    );
+}
+
+/// Records that read as valid one by one but break what removals rely on:
+/// a DEM named another way, a file owned twice whatever the case, an output
+/// detached from its recorded run, a finished run without a directory, a
+/// file posing as a staging directory, a deletion leftover beside a ready
+/// dataset, a directory posing as an overview, a second DEM.
+#[test]
+fn validation_reports_what_removals_would_get_wrong() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let run = project
+        .run_named(
+            "travel-time",
+            &travel_time_job(),
+            &[],
+            false,
+            &settings(64 << 20, 1),
+            Monitor::QUIET,
+        )
+        .expect("run");
+    accessmod_io::fixtures::assert_valid(&project);
+    let root = project.root().to_path_buf();
+    std::fs::write(root.join("runs/.1.accessmod-tmp-1"), "x").expect("staging");
+    std::fs::write(root.join("datasets/2.tif.deleting"), "x").expect("leftover");
+    std::fs::create_dir(root.join("datasets/2.tif.ovr")).expect("directory");
+    let (output, upper, second) = rusqlite::Connection::open(root.join("project.sqlite"))
+        .and_then(|c| {
+            let dem: String = c.query_row("SELECT value FROM meta WHERE key = 'dem'", [], |r| {
+                r.get(0)
+            })?;
+            c.execute("UPDATE meta SET value = '0' || ?1 WHERE key = 'dem'", [dem])?;
+            let output: i64 = c.query_row(
+                "SELECT id FROM datasets WHERE run = ?1 ORDER BY id LIMIT 1",
+                [run.id],
+                |r| r.get(0),
+            )?;
+            c.execute("UPDATE datasets SET run = NULL WHERE id = ?1", [output])?;
+            c.execute(
+                "INSERT INTO datasets (class, tags, tags_key, file, state, origin, run, sha256,
+                     bytes, preview, created)
+                 SELECT class, '[\"upper\"]', 'upper', upper(file), state, origin, run, sha256, bytes,
+                     preview, created FROM datasets WHERE id = 2",
+                [],
+            )?;
+            let upper = c.last_insert_rowid();
+            c.execute(
+                "INSERT INTO runs (analysis, tags, job, status, output_dir, started, finished,
+                     overwrite)
+                 VALUES ('travel-time', '[]', '{}', 'done', '', 0, 0, 0),
+                     ('travel-time', '[]', '{}', 'interrupted', '', 0, 0, 0)",
+                [],
+            )?;
+            c.execute(
+                "INSERT INTO datasets (class, tags, tags_key, file, state, origin, sha256,
+                     bytes, preview, created)
+                 SELECT class, '[\"second\"]', 'second', 'datasets/second.tif', state, origin,
+                     sha256, bytes, preview, created FROM datasets WHERE class = 'rDem'",
+                [],
+            )?;
+            let second = c.last_insert_rowid();
+            Ok((output, upper, second))
+        })
+        .expect("records");
+    let found = findings(&project);
+    let has = |subject: &str, problem: &str| {
+        found
+            .iter()
+            .any(|(s, p)| s == subject && p.contains(problem))
+    };
+    assert!(has("metadata", "is not a dataset"), "{found:?}");
+    assert!(
+        has(&format!("dataset {upper}"), "also dataset 2's"),
+        "{found:?}"
+    );
+    assert!(
+        has(&format!("dataset {output}"), "not linked to it"),
+        "{found:?}"
+    );
+    assert!(
+        has(&format!("run {}", run.id + 1), "done without"),
+        "{found:?}"
+    );
+    assert!(has("runs/.1.accessmod-tmp-1", "no record"), "{found:?}");
+    assert!(has("datasets/2.tif.deleting", "no record"), "{found:?}");
+    assert!(has("datasets/2.tif.ovr", "no record"), "{found:?}");
+    // Interrupted while recorded: no directory, nothing wrong.
+    let interrupted = format!("run {}", run.id + 2);
+    assert!(found.iter().all(|(s, _)| *s != interrupted), "{found:?}");
+    // With the DEM named again, the other one is a second DEM.
+    rusqlite::Connection::open(root.join("project.sqlite"))
+        .and_then(|c| {
+            c.execute(
+                "UPDATE meta SET value = ltrim(value, '0') WHERE key = 'dem'",
+                [],
+            )
+        })
+        .expect("dem");
+    let found = findings(&project);
+    assert!(
+        found
+            .iter()
+            .any(|(s, p)| *s == format!("dataset {second}") && p.contains("a second DEM")),
+        "{found:?}"
+    );
+}
+
+/// A file whose name is not UTF-8 is reported, not lost (Linux: macOS
+/// refuses such names).
+#[cfg(target_os = "linux")]
+#[test]
+fn validation_reports_a_name_that_is_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let name = std::ffi::OsStr::from_bytes(b"x\xff.tif");
+    std::fs::write(project.root().join("datasets").join(name), "x").expect("write");
+    let found = findings(&project);
+    assert!(
+        found.iter().any(|(_, p)| p.contains("not UTF-8")),
+        "{found:?}"
+    );
+}
+
+/// Removing a run whose directory is reached through a link (a project file
+/// may hold one) is refused: nothing it leads to is deleted.
+#[cfg(unix)]
+#[test]
+fn run_removal_never_follows_a_link() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let run = project
+        .run_named(
+            "travel-time",
+            &travel_time_job(),
+            &[],
+            false,
+            &settings(64 << 20, 1),
+            Monitor::QUIET,
+        )
+        .expect("run");
+    let runs = project.root().join("runs");
+    let outside = dir.path().join("outside");
+    std::fs::rename(runs.join(run.id.to_string()), &outside).expect("move");
+    std::os::unix::fs::symlink(&outside, runs.join(run.id.to_string())).expect("link");
+    let err = project
+        .remove_run(run.id, false)
+        .expect_err("through a link");
+    assert!(err.to_string().contains("link"), "{err}");
+    assert!(outside.join("run.json").is_file());
+    assert!(outside.join("path_distance_m.tif").is_file());
+
+    // The runs directory itself a link, outputs removed too: refused before
+    // anything is deleted.
+    let second = project
+        .run_named(
+            "travel-time",
+            &travel_time_job(),
+            &[],
+            false,
+            &settings(64 << 20, 1),
+            Monitor::QUIET,
+        )
+        .expect("run");
+    // A link to the directory of another run of the project: refused too,
+    // the other run's files kept.
+    let third = project
+        .run_named(
+            "travel-time",
+            &travel_time_job(),
+            &[],
+            false,
+            &settings(64 << 20, 1),
+            Monitor::QUIET,
+        )
+        .expect("run");
+    let own = runs.join(third.id.to_string());
+    std::fs::rename(&own, dir.path().join("third")).expect("move");
+    std::os::unix::fs::symlink(runs.join(second.id.to_string()), &own).expect("link");
+    let err = project
+        .remove_run(third.id, true)
+        .expect_err("another run's directory");
+    assert!(err.to_string().contains("link"), "{err}");
+    assert!(runs.join(second.id.to_string()).join("run.json").is_file());
+    assert!(
+        runs.join(second.id.to_string())
+            .join("travel_time_seconds.tif")
+            .is_file()
+    );
+    let moved = dir.path().join("runs-outside");
+    std::fs::rename(&runs, &moved).expect("move runs");
+    std::os::unix::fs::symlink(&moved, &runs).expect("link runs");
+    let err = project
+        .remove_run(second.id, true)
+        .expect_err("through a link");
+    assert!(err.to_string().contains("link"), "{err}");
+    let kept = moved.join(second.id.to_string());
+    assert!(kept.join("run.json").is_file());
+    assert!(kept.join("travel_time_seconds.tif").is_file());
 }
 
 #[test]
@@ -1003,7 +1501,21 @@ fn archived_runs_replay_to_identical_outputs() {
                 .iter()
                 .all(|a| a.name != "evil.zip")
         );
+        // Both links are findings.
+        let found = findings(&project);
+        assert!(
+            found
+                .iter()
+                .any(|(s, p)| s == "dataset 3" && p.contains("leaves the project")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|(s, _)| s == "archives/evil.zip"),
+            "{found:?}"
+        );
     }
+    #[cfg(not(unix))]
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1063,6 +1575,7 @@ fn overwrite_spares_datasets_that_other_runs_read() {
     assert_eq!(merged.len(), 1);
     assert_eq!(merged[0].tags, ["base"]);
     assert!(done.datasets.contains(&merged[0].id));
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1085,6 +1598,7 @@ fn failed_runs_record_their_issues() {
         "{error:?}"
     );
     assert!(run.datasets.is_empty());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1102,6 +1616,7 @@ fn jobs_cannot_leave_the_project() {
     );
     // Nothing was recorded.
     assert!(project.runs().expect("runs").is_empty());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1128,8 +1643,15 @@ fn saved_jobs_round_trip() {
             .save_job(None, "no-such-analysis", "x", &draft)
             .is_err()
     );
+    // A draft may be incomplete, but it is an object.
+    assert!(
+        project
+            .save_job(None, "travel-time", "x", &json!([]))
+            .is_err()
+    );
     project.remove_job(saved.id).expect("remove");
     assert!(project.jobs().expect("jobs").is_empty());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1160,6 +1682,16 @@ fn recover_cleans_interrupted_work() {
         project.run_record(1).expect("run").status,
         RunStatus::Interrupted
     );
+    // A file in the directory of no run is reported, until removed.
+    assert_eq!(
+        findings(&project),
+        [(
+            "runs/7/x.tif".to_owned(),
+            "no record of the project accounts for this file".to_owned()
+        )]
+    );
+    std::fs::remove_dir_all(runs.join("7")).expect("rm");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1170,6 +1702,7 @@ fn dem_cannot_be_removed_and_others_can() {
     project.remove_dataset(2).expect("remove land cover");
     assert!(!project.root().join("datasets/2.tif").exists());
     assert!(project.dataset(2).is_err());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// Nothing else open in it, the directory of a removed project goes at
@@ -1261,6 +1794,7 @@ fn interrupted_creations_are_purged() {
     assert!(dir.path().join("kept/x").is_file());
     assert!(dir.path().join(".kept/x").is_file());
     assert!(Project::open(&root).is_ok());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 /// A removal whose directory cannot be renamed (as on Windows with a file
@@ -1289,6 +1823,7 @@ fn removal_is_done_when_the_directory_cannot_be_renamed() {
     let again = project_with_inputs(dir.path());
     assert_eq!(again.root(), root);
     assert!(again.activity().is_ok());
+    accessmod_io::fixtures::assert_valid(&again);
 }
 
 #[test]
@@ -1361,6 +1896,7 @@ fn queued_runs_execute_later_or_cancel() {
         RunStatus::Cancelled
     );
     assert!(!project.root().join(format!("runs/{third}")).exists());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1383,6 +1919,7 @@ fn jobs_name_catalogue_datasets_of_the_right_class() {
     // `./` prefixes name the same dataset.
     job["land_cover"] = json!("./datasets/2.tif");
     project.check_job::<TravelTime>(&job).expect("same dataset");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1400,6 +1937,7 @@ fn outputs_of_analyses_are_not_imported() {
         )
         .expect_err("output class");
     assert!(err.to_string().contains("written by analyses"), "{err}");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1430,6 +1968,7 @@ fn partial_rasters_get_a_nodata_value_they_do_not_hold() {
     assert_eq!(nodata, Some(0.0), "255 is held, so 0 (u8::MIN)");
     assert_eq!(values[0], 255);
     assert_eq!(values[COLS - 1], 0);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1456,6 +1995,7 @@ fn saved_jobs_detect_concurrent_edits() {
         )
         .expect_err("stale revision");
     assert!(err.to_string().contains("changed since revision"), "{err}");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1466,6 +2006,7 @@ fn recovery_waits_for_work_in_progress() {
     assert!(!project.recover().expect("recover"), "busy: nothing done");
     drop(hold);
     assert!(project.recover().expect("recover"));
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1492,6 +2033,7 @@ fn tables_with_quoted_fields_are_summarised() {
     };
     assert_eq!(table.columns, ["class", "label", "speed"]);
     assert_eq!(table.rows, 2);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1516,6 +2058,7 @@ fn erdas_imagine_rasters_are_accepted() {
         )
         .expect("import");
     assert!(matches!(record.summary, Summary::Raster(_)));
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1566,6 +2109,7 @@ fn xlsx_sheets_are_imported_as_csv() {
     };
     assert_eq!(table.rows, 1);
     assert!(import(Some("missing"), "third").is_err());
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1727,6 +2271,7 @@ fn relocation_writes_a_new_facilities_dataset() {
             .relocate(3, &[], &tags(&["x"]), &settings, &|| false)
             .is_err()
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1798,6 +2343,7 @@ fn runs_are_retried_and_removed_with_or_without_their_outputs() {
             .iter()
             .all(|r| r.id != cancelled)
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1852,6 +2398,7 @@ fn operations_are_runs_of_kind_manage_that_protect_what_they_read() {
         )
         .expect("record");
     assert_eq!((made.kind, made.status), (RunKind::Manage, RunStatus::Done));
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -1891,6 +2438,13 @@ fn run_removal_keeps_directories_it_does_not_own_and_inputs_must_be_ready() {
             .expect("runs")
             .iter()
             .all(|r| r.analysis != "archive")
+    );
+    // What the run wrote in its own directory is now accounted for by no
+    // record: the validation reports it.
+    assert!(
+        findings(&project)
+            .iter()
+            .any(|(s, _)| s == "runs/1/run.json")
     );
 }
 
@@ -2024,6 +2578,7 @@ fn active_runs_reserve_their_output_tags() {
     project
         .execute_queued(again, &settings, Monitor::QUIET)
         .expect("execute");
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -2129,6 +2684,7 @@ fn float_land_cover_with_whole_values_is_written_as_int32() {
         .datasets(Some(DataClass::LandCoverMerged))
         .expect("datasets");
     assert_eq!(integer[0].conversion(), None);
+    accessmod_io::fixtures::assert_valid(&project);
 }
 
 #[test]
@@ -2175,4 +2731,5 @@ fn float_land_cover_with_fractions_is_refused() {
             .is_empty(),
         "nothing is left"
     );
+    accessmod_io::fixtures::assert_valid(&project);
 }

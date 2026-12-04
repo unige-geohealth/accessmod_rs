@@ -394,6 +394,19 @@ fn project_init_import_run_and_list() {
     let list = stdout_json(&list);
     assert_eq!(list.as_array().map(Vec::len), Some(1));
     assert_eq!(list[0]["file"], "runs/1/travel_time_seconds.tif");
+
+    // Valid; a file no record accounts for is reported, exit code 1.
+    let check = accessmod(&["project", "check", "--project", &project, "--json"]);
+    assert!(check.status.success());
+    assert_eq!(stdout_json(&check)["findings"], serde_json::json!([]));
+    std::fs::write(format!("{project}/datasets/9.tif"), "x").expect("orphan");
+    let check = accessmod(&["project", "check", "--project", &project]);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&check.stderr).contains("datasets/9.tif"),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 #[test]

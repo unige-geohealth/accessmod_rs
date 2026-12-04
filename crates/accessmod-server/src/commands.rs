@@ -153,6 +153,13 @@ pub fn registry() -> Vec<CommandSpec> {
             export_project
         ),
         command!(
+            "project.check",
+            "Check that the project is exactly what this engine writes: database, records, files",
+            Requirement::Project(Role::Viewer),
+            CheckProject,
+            check_project
+        ),
+        command!(
             "project.import",
             "Create a project from a project file (.am6p) or an AccessMod 5 data archive (.zip)",
             Requirement::User,
@@ -339,6 +346,18 @@ pub struct ExportProject {
 
 fn yes() -> bool {
     true
+}
+
+/// `project.check`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckProject {
+    /// Project slug.
+    pub project: String,
+    /// The database only (schema, integrity, links, metadata); otherwise
+    /// every record and file is read too.
+    #[serde(default)]
+    pub quick: bool,
 }
 
 /// A project file written by `project.export`, at
@@ -601,6 +620,7 @@ macro_rules! scoped {
 scoped!(
     ProjectRef,
     ExportProject,
+    CheckProject,
     RenameProject,
     ImportDataset,
     TagDataset,
@@ -684,6 +704,33 @@ fn export_project(state: &AppState, _: &Principal, params: ExportProject) -> Api
                 format!("exported to {name}"),
                 ExportedProject { name, bytes },
             ))
+        },
+    )
+}
+
+fn check_project(state: &AppState, _: &Principal, params: CheckProject) -> ApiResult<RunRecord> {
+    use accessmod_io::project::Level;
+    let level = if params.quick {
+        Level::Quick
+    } else {
+        Level::Full
+    };
+    let job = serde_json::json!({ "quick": params.quick });
+    operations::queue_in_project(
+        state,
+        &params.project,
+        "project-check",
+        &job,
+        &[],
+        |_, _| {},
+        move |project, monitor| {
+            let validation = project.validate(level, monitor)?;
+            let outcome = match validation.findings.len() + validation.more {
+                0 => "valid".to_owned(),
+                1 => "1 problem found".to_owned(),
+                n => format!("{n} problems found"),
+            };
+            Ok((outcome, validation))
         },
     )
 }

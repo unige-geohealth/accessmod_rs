@@ -912,6 +912,16 @@ pub fn check_self_contained(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The GDAL driver that reads `path` as data of `kind` (raster drivers for
+/// rasters, vector drivers otherwise), e.g. `GTiff`; `None` when none does.
+pub(super) fn driver_of(path: &Path, kind: crate::class::Kind) -> Result<Option<String>> {
+    let flags = match kind {
+        crate::class::Kind::Raster => gdal::GdalOpenFlags::GDAL_OF_RASTER,
+        _ => gdal::GdalOpenFlags::GDAL_OF_VECTOR,
+    };
+    identify(path, flags)
+}
+
 /// Short name of the driver GDAL would open `path` with for `flags`
 /// (raster or vector), without opening it; `None` when no driver would.
 fn identify(path: &Path, flags: gdal::GdalOpenFlags) -> Result<Option<String>> {

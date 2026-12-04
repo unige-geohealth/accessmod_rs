@@ -222,6 +222,15 @@ Metadata in SQLite, data in files:
 - Classes and tags follow `classes.json` and the AccessMod 5 tag rules.
 - Run outputs are registered as datasets, as in AccessMod 5 (a travel time
   becomes an input of zonal statistics).
+- **Validation**: `Project::validate` (`project.check`, `accessmod project
+  check`) answers whether a project is exactly what this engine writes:
+  quick, the database (schema, integrity, links, metadata); full, also
+  every record decoded and consistent with its origin, every file of the
+  directory accounted for by a record, sizes and SHA-256 as recorded,
+  rasters on the grid. Work in progress (imports, deletions, queued and
+  running runs) is not a finding. Removing a run while keeping its
+  datasets deletes what only the run accounted for (its reports, outputs
+  kept with the run).
 - **Import**: a raster on the project lattice is converted to tiled GeoTIFF
   with `.ovr` overviews; a misaligned raster needs an explicit resampling step
   whose method is recorded, never an implicit one. Vectors are converted to
