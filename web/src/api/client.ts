@@ -135,7 +135,7 @@ export const api = {
   health: () => request<{ status: string; version: string }>("GET", "/api/health"),
   settings: () => request<Api.Settings>("GET", "/api/settings"),
   session: () => request<Api.Principal>("GET", "/api/session"),
-  projects: () => request<Api.ProjectEntry[]>("GET", "/api/projects"),
+  projects: () => request<Api.ProjectListing>("GET", "/api/projects"),
   project: (slug: string) => request<Api.ProjectInfo>("GET", project(slug)),
   /** `[west, south, east, north]` in WGS 84. */
   bounds: (slug: string) => request<[number, number, number, number]>("GET", `${project(slug)}/bounds`),

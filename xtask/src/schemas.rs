@@ -126,6 +126,10 @@ fn types() -> Vec<(&'static str, Value)> {
             "project-entry",
             schema::<accessmod_server::routes::ProjectEntry>(),
         ),
+        (
+            "project-listing",
+            schema::<accessmod_server::routes::ProjectListing>(),
+        ),
         ("job-entry", schema::<accessmod_server::routes::JobEntry>()),
         ("basemap", schema::<accessmod_server::maps::Basemap>()),
         (

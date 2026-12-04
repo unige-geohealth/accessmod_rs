@@ -48,7 +48,11 @@ export const useSession = () => useQuery({ queryKey: keys.session, queryFn: api.
 /** Size of the Project Creator download cache (administrators only). */
 export const useCreatorCache = () => useQuery({ queryKey: keys.creatorCache, queryFn: () => api.command("creator.cache", {}) });
 
-export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: api.projects });
+/** The listing: projects that open, and those that do not with why. */
+export const useProjectListing = () => useQuery({ queryKey: keys.projects, queryFn: api.projects });
+
+/** Projects that open (the listing's, one query). */
+export const useProjects = () => useQuery({ queryKey: keys.projects, queryFn: api.projects, select: (listing) => listing.projects });
 
 export const useProject = (slug: string | null) =>
   useQuery({ queryKey: keys.project(slug ?? ""), queryFn: () => api.project(slug ?? ""), enabled: slug !== null });

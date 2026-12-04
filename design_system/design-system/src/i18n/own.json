@@ -527,6 +527,12 @@
     "es": "Dejar de abrir este proyecto primero",
     "pt": "Deixar de abrir este projeto primeiro"
   },
+  "project.unavailable": {
+    "en": "Project %s cannot be opened: %s",
+    "fr": "Le projet %s ne peut pas être ouvert : %s",
+    "es": "El proyecto %s no se puede abrir: %s",
+    "pt": "O projeto %s não pode ser aberto: %s"
+  },
   "project.default_current": {
     "en": "Opened first: %s",
     "fr": "Ouvert en premier : %s",

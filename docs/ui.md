@@ -234,6 +234,11 @@ Metadata in SQLite, data in files:
   while keeping its datasets deletes the files the inventory gives the run
   (its reports, outputs kept with the run). A run keeps the inputs it read
   (file, SHA-256) after they are removed or replaced.
+- **Versions**: a project of the released schema is converted when it
+  opens (`project/upgrade.rs`); one this release cannot open (newer,
+  damaged) stays in the listing (`unavailable`, with why, no server path).
+  It is never the current project: the Project screen says why, the other
+  screens ask for a project as if none were open.
 - **Import**: a raster on the project lattice is converted to tiled GeoTIFF
   with `.ovr` overviews; a misaligned raster needs an explicit resampling step
   whose method is recorded, never an implicit one. Vectors are converted to

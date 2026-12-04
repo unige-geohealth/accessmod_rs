@@ -5,7 +5,8 @@ import { Callout } from "@accessmod/ui/am/messages";
 import who from "@accessmod/ui/assets/who.svg";
 import { useI18n } from "@accessmod/ui/i18n";
 import { useEvents } from "../api/events";
-import { useHealth, useProject, useQueue } from "../api/queries";
+import { useMemo } from "react";
+import { useHealth, useProject, useProjectListing, useQueue } from "../api/queries";
 import { AnalysisScreen } from "../screens/analysis";
 import { DataScreen } from "../screens/data";
 import { JobsScreen } from "../screens/jobs";
@@ -16,6 +17,7 @@ import { ToolboxScreen } from "../screens/toolbox";
 import { useFmt } from "../screens/common";
 import { JobPanel } from "./job-panel";
 import { Notifications } from "./notifications";
+import { openProject } from "../state/start";
 import { goSection, type Route, SECTIONS, type Section, useRoute } from "./route";
 
 const isSection = (s: string): s is Section => (SECTIONS as readonly string[]).includes(s);
@@ -26,7 +28,11 @@ const NAV: NavItem[] = sections.map((s) => (s.id === "logs" ? { id: "jobs", labe
 export function App() {
   const { t } = useI18n();
   const f = useFmt();
-  const route = useRoute();
+  const routed = useRoute();
+  const listing = useProjectListing().data;
+  // A project that does not open is no current project: its screens never
+  // ask for it; the project screen says why.
+  const route = useMemo(() => ({ ...routed, project: openProject(routed.project, listing) }), [routed, listing]);
   // One stream for the whole app, every project the user may see: a
   // change of route never reconnects it, and a job of any project is
   // notified (docs/ui.md, "Notifications").

@@ -324,8 +324,8 @@ async fn project_import_validate_and_run_with_events() {
     let s = server(true);
     let slug = s.demo().await;
     let (_, projects) = s.call("GET", "/api/projects", None).await;
-    assert_eq!(projects[0]["slug"], json!(slug));
-    assert_eq!(projects[0]["info"]["grid"]["cols"], COLS);
+    assert_eq!(projects["projects"][0]["slug"], json!(slug));
+    assert_eq!(projects["projects"][0]["info"]["grid"]["cols"], COLS);
     let (_, datasets) = s
         .call(
             "GET",
@@ -980,7 +980,7 @@ async fn projects_can_be_removed_when_idle() {
     let (status, _) = s.call("GET", &format!("/api/projects/{slug}"), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, list) = s.call("GET", "/api/projects", None).await;
-    assert_eq!(list, json!([]));
+    assert_eq!(list, json!({"projects": [], "unavailable": []}));
     let (status, _) = s
         .command_done("project.remove", json!({"project": slug}))
         .await;
@@ -989,6 +989,46 @@ async fn projects_can_be_removed_when_idle() {
         .command_done("project.remove", json!({"project": "../data"}))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A project that no longer opens stays listed, with why, and no server
+/// path: the interface says so rather than lose it or fail on its screens.
+#[tokio::test]
+async fn a_project_that_cannot_open_is_listed_with_why() {
+    let s = server(true);
+    let slug = s.demo().await;
+    let db = s
+        .dir
+        .path()
+        .join("data/projects")
+        .join(&slug)
+        .join("project.sqlite");
+    std::fs::write(
+        &db,
+        b"not a database, at all; long enough to be read as one",
+    )
+    .expect("damage");
+    let (status, list) = s.call("GET", "/api/projects", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["projects"], json!([]));
+    assert_eq!(slugs(&list["unavailable"]), [slug.as_str()]);
+    let issue = list["unavailable"][0]["issue"].as_str().expect("issue");
+    assert!(issue.contains("cannot be read"), "{issue}");
+    let dir = s.dir.path().to_string_lossy().into_owned();
+    assert!(
+        !issue.contains(&dir) && !issue.contains("project.sqlite"),
+        "{issue}"
+    );
+    // SQLite names the file it cannot open: the path is the project's.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        let (_, list) = s.call("GET", "/api/projects", None).await;
+        let issue = list["unavailable"][0]["issue"].as_str().expect("issue");
+        assert!(!issue.contains(&dir), "{issue}");
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    }
 }
 
 fn slugs(list: &Value) -> Vec<String> {
@@ -1021,7 +1061,7 @@ async fn a_removal_spares_a_project_made_again_in_its_place() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.to_string().contains("made again"), "{body}");
     let (_, list) = s.call("GET", "/api/projects", None).await;
-    assert_eq!(slugs(&list), ["demo"]);
+    assert_eq!(slugs(&list["projects"]), ["demo"]);
 }
 
 #[tokio::test]
@@ -1037,8 +1077,8 @@ async fn the_demo_project_is_built_once_and_reset_on_demand() {
     let app = router(state.clone(), None);
     let s = Server { dir, state, app };
     let (_, list) = s.call("GET", "/api/projects", None).await;
-    assert_eq!(slugs(&list), ["demo"]);
-    assert_eq!(list[0]["info"]["demo"], json!(true));
+    assert_eq!(slugs(&list["projects"]), ["demo"]);
+    assert_eq!(list["projects"][0]["info"]["demo"], json!(true));
     let (_, datasets) = s.call("GET", "/api/projects/demo/datasets", None).await;
     assert_eq!(datasets.as_array().map(Vec::len), Some(11));
 
@@ -1049,7 +1089,7 @@ async fn the_demo_project_is_built_once_and_reset_on_demand() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let s = s.restart(true);
     let (_, list) = s.call("GET", "/api/projects", None).await;
-    assert_eq!(list, json!([]));
+    assert_eq!(list, json!({"projects": [], "unavailable": []}));
 
     // A user project named Demo does not take the slug of the demo.
     let (status, created) = s
@@ -1070,7 +1110,7 @@ async fn the_demo_project_is_built_once_and_reset_on_demand() {
         assert_eq!(body["info"]["demo"], json!(true));
     }
     let (_, list) = s.call("GET", "/api/projects", None).await;
-    assert_eq!(slugs(&list), ["demo", "demo-2"]);
+    assert_eq!(slugs(&list["projects"]), ["demo", "demo-2"]);
     // Built aside then moved in place: nothing else is left.
     let mut entries: Vec<String> = std::fs::read_dir(s.dir.path().join("data/projects"))
         .expect("projects")

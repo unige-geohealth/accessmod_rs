@@ -12,14 +12,14 @@ import { useI18n } from "@accessmod/ui/i18n";
 import type maplibregl from "maplibre-gl";
 import { useState } from "react";
 import { api, issuesOf } from "../api/client";
-import { keys, queryClient, useBounds, useOperations, useProject, useProjects, useSettings } from "../api/queries";
+import { keys, queryClient, useBounds, useOperations, useProject, useProjectListing, useProjects, useSettings } from "../api/queries";
 import { operationDone, runResult } from "../api/tasks";
 import { current, HOME, navigate, type Route } from "../app/route";
 import type { Api } from "../generated/types";
 import { useBatch } from "../state/batch";
 import { ACCEPT } from "../state/catalogue";
 import { extentDegrees, extentMetric, gridParameters, nameTaken, projectOptions, validName } from "../state/project-summary";
-import { demoSlug } from "../state/start";
+import { DEMO_SLUG, demoSlug } from "../state/start";
 import { busy, useTransfer } from "../state/transfer";
 import { BatchStatus, EntryList, TransferStatus, useFmt } from "./common";
 import { RegionMap, RegionPanel } from "./project-region";
@@ -53,6 +53,7 @@ export function ProjectScreen({ route }: { route: Route }) {
           <CenterTitle title="project_summary_title" sub="project_summary_sub" />
           {route.project === null ? (
             <>
+              <Unavailable />
               <Callout k="project.open_first" />
               <DemoHint />
             </>
@@ -66,10 +67,18 @@ export function ProjectScreen({ route }: { route: Route }) {
   );
 }
 
-/** An invitation to build the demo project again, when it is missing. */
+/** The projects that do not open, with why (none is ever the current one). */
+function Unavailable() {
+  const f = useFmt();
+  const unavailable = useProjectListing().data?.unavailable ?? [];
+  if (unavailable.length === 0) return null;
+  return <MessageList messages={unavailable.map((p) => ({ kind: "issue" as const, text: f("project.unavailable", p.slug, p.issue) }))} />;
+}
+
+/** An invitation to build the demo project again, when it is missing (not one that does not open). */
 function DemoHint() {
-  const projects = useProjects();
-  if (!projects.data || demoSlug(projects.data) !== null) return null;
+  const listing = useProjectListing().data;
+  if (!listing || demoSlug(listing.projects) !== null || listing.unavailable.some((p) => p.slug === DEMO_SLUG)) return null;
   return (
     <>
       <Callout k="project.demo_missing" className="mb-2.5" />
@@ -97,6 +106,7 @@ function OpenPanel({ route }: { route: Route }) {
         value={route.project ?? undefined}
         onChange={(slug) => navigate({ ...HOME, project: slug, panel: "open" })}
       />
+      <Unavailable />
       {route.project !== null &&
         (preferred === route.project ? (
           <AmButton block icon="close" k="project.default_clear" disabled={batch.state === "running"} onClick={() => void setDefault(null)} />

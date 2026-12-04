@@ -16,16 +16,19 @@ if (!root) throw new Error("#root missing");
 
 /**
  * A URL naming no screen opens the default project (else the demo): decided
- * once, before the first render, so no effect moves the user later.
+ * once, before the first render, so no effect moves the user later. The
+ * listing is loaded first in any case: a project the URL names that does not
+ * open is never asked for (`openProject`).
  */
 async function openStartProject() {
-  if (window.location.hash !== "") return;
   try {
-    const [projects, settings] = await Promise.all([
-      queryClient.fetchQuery({ queryKey: keys.projects, queryFn: api.projects }),
-      queryClient.fetchQuery({ queryKey: keys.settings, queryFn: api.settings }),
-    ]);
-    const slug = startProject(projects, settings);
+    const listing = queryClient.fetchQuery({ queryKey: keys.projects, queryFn: api.projects });
+    if (window.location.hash !== "") {
+      await listing;
+      return;
+    }
+    const [projects, settings] = await Promise.all([listing, queryClient.fetchQuery({ queryKey: keys.settings, queryFn: api.settings })]);
+    const slug = startProject(projects.projects, settings);
     if (slug !== null) window.history.replaceState(null, "", formatRoute({ ...HOME, project: slug }));
   } catch {
     // The home screen; its queries report the error.

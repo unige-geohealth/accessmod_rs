@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "GridInfo": {
+      "description": "The grid every raster of a project lies on.",
+      "properties": {
+        "cols": {
+          "description": "Columns.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "crs_wkt": {
+          "description": "CRS as WKT.",
+          "type": "string"
+        },
+        "geo_transform": {
+          "description": "GDAL geotransform.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 6,
+          "minItems": 6,
+          "type": "array"
+        },
+        "rows": {
+          "description": "Rows.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cols",
+        "rows",
+        "geo_transform",
+        "crs_wkt"
+      ],
+      "type": "object"
+    },
+    "ProjectEntry": {
+      "description": "A project of the listing.",
+      "properties": {
+        "info": {
+          "$ref": "#/$defs/ProjectInfo",
+          "description": "Name, grid and DEM."
+        },
+        "slug": {
+          "description": "Slug.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "info"
+      ],
+      "type": "object"
+    },
+    "ProjectInfo": {
+      "description": "Name, grid and DEM of a project.",
+      "properties": {
+        "created": {
+          "description": "Creation time, seconds since the Unix epoch.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "dem": {
+          "description": "Dataset holding the DEM, which defines the grid.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "demo": {
+          "default": false,
+          "description": "Whether this is the demo project, built from the AccessMod 5 sample\ndata.",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "Free description.",
+          "type": "string"
+        },
+        "grid": {
+          "$ref": "#/$defs/GridInfo",
+          "description": "The project grid."
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "created",
+        "dem",
+        "grid"
+      ],
+      "type": "object"
+    },
+    "UnavailableProject": {
+      "description": "A project of the data directory this release cannot open (saved by a\nnewer release, damaged), with why.",
+      "properties": {
+        "issue": {
+          "description": "Why it cannot be opened, and what to do; names no server path.",
+          "type": "string"
+        },
+        "slug": {
+          "description": "Slug.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug",
+        "issue"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The projects the user may see.",
+  "properties": {
+    "projects": {
+      "description": "Projects that open.",
+      "items": {
+        "$ref": "#/$defs/ProjectEntry"
+      },
+      "type": "array"
+    },
+    "unavailable": {
+      "description": "Projects that do not, so the interface says why rather than lose\nthem.",
+      "items": {
+        "$ref": "#/$defs/UnavailableProject"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "projects",
+    "unavailable"
+  ],
+  "title": "ProjectListing",
+  "type": "object"
+}

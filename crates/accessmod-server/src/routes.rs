@@ -113,14 +113,56 @@ pub struct ProjectEntry {
     pub info: ProjectInfo,
 }
 
+/// A project of the data directory this release cannot open (saved by a
+/// newer release, damaged), with why.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct UnavailableProject {
+    /// Slug.
+    pub slug: String,
+    /// Why it cannot be opened, and what to do; names no server path.
+    pub issue: String,
+}
+
+/// The projects the user may see.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProjectListing {
+    /// Projects that open.
+    pub projects: Vec<ProjectEntry>,
+    /// Projects that do not, so the interface says why rather than lose
+    /// them.
+    pub unavailable: Vec<UnavailableProject>,
+}
+
+/// Why the project in `root` cannot be opened, for the interface: the
+/// problems found, or the cause of a failed read; its server path, wherever
+/// a message carries it, becomes relative to the project.
+fn unavailable_issue(error: &accessmod_io::error::Error, root: &std::path::Path) -> String {
+    use accessmod_io::error::Error;
+    let issue = match error {
+        Error::Validation { issues } => issues.join("; "),
+        Error::Database { source, .. } => format!("its database cannot be read: {source}"),
+        Error::File { source, .. } => format!("one of its files cannot be read: {source}"),
+        Error::Gdal { .. } => "its DEM cannot be read".to_owned(),
+        _ => "see the server log".to_owned(),
+    };
+    let root = root.display().to_string();
+    issue
+        .replace(&format!("{root}{}", std::path::MAIN_SEPARATOR), "")
+        .replace(&format!("{root}/"), "")
+        .replace(&root, "the project")
+}
+
 /// `GET /api/projects`: projects the user may see.
 pub async fn projects(
     State(state): State<AppState>,
     principal: Principal,
-) -> ApiResult<Json<Vec<ProjectEntry>>> {
+) -> ApiResult<Json<ProjectListing>> {
     state
         .blocking(move |state| {
-            let mut out = Vec::new();
+            let mut listing = ProjectListing {
+                projects: Vec::new(),
+                unavailable: Vec::new(),
+            };
             for slug in state.project_slugs() {
                 if principal
                     .authorize(Requirement::Project(Role::Viewer), Some(&slug))
@@ -128,12 +170,24 @@ pub async fn projects(
                 {
                     continue;
                 }
-                match state.open(&slug).and_then(|p| Ok(p.info()?)) {
-                    Ok(info) => out.push(ProjectEntry { slug, info }),
-                    Err(e) => tracing::warn!("project {slug}: {e}"),
+                // Removed meanwhile: not listed.
+                let Ok(root) = state.project_dir(&slug) else {
+                    continue;
+                };
+                match accessmod_io::project::Project::open(&root).and_then(|p| p.info()) {
+                    Ok(info) => listing.projects.push(ProjectEntry { slug, info }),
+                    // Removed while it was opened: not listed.
+                    Err(_) if !accessmod_io::project::is_project(&root) => {}
+                    Err(e) => {
+                        tracing::warn!("project {slug}: {e}");
+                        listing.unavailable.push(UnavailableProject {
+                            issue: unavailable_issue(&e, &root),
+                            slug,
+                        });
+                    }
                 }
             }
-            Ok(out)
+            Ok(listing)
         })
         .await
         .map(Json)
