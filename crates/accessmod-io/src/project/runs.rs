@@ -495,12 +495,11 @@ impl Project {
             .iter()
             .filter(|o| written(o.file))
             .try_for_each(|output| {
-                let file = layout::run_file(record.id, output.file);
-                let path = self.resolve(Path::new(&file))?;
                 let Some(class) = output.class else {
-                    own.push((file, fingerprint(&path)?));
                     return Ok(());
                 };
+                let file = layout::run_file(record.id, output.file);
+                let path = self.resolve(Path::new(&file))?;
                 let summary = summarise(&path, class, settings, monitor.cancelled())?;
                 let fingerprint = fingerprint(&path)?;
                 ready.push(Ready {
@@ -514,7 +513,7 @@ impl Project {
                 Ok(())
             })
             .and_then(|()| {
-                for name in layout::REPORTS.iter().filter(|n| written(n)) {
+                for name in layout::run_own_files(A::OUTPUTS).filter(|n| written(n)) {
                     let file = layout::run_file(record.id, name);
                     let path = self.resolve(Path::new(&file))?;
                     own.push((file, fingerprint(&path)?));

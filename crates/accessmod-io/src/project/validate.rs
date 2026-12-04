@@ -784,10 +784,8 @@ impl Project {
             let name = file.path.rsplit('/').next().unwrap_or_default();
             match snapshot.runs.get(&id) {
                 Some(run) if run.kind == "analysis" && run.status == "done" => {
-                    let declared = layout::REPORTS.contains(&name)
-                        || outputs_of(&run.analysis).is_some_and(|outputs| {
-                            outputs.iter().any(|o| o.file == name && o.class.is_none())
-                        });
+                    let declared = outputs_of(&run.analysis)
+                        .is_some_and(|outputs| layout::run_own_files(outputs).any(|f| f == name));
                     if !declared {
                         found.add(&subject, format!("{name} is not a file it writes"));
                     }

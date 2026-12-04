@@ -5,14 +5,16 @@
 //! columns, one DEM, one file per path, file paths of the layout. The rules
 //! it cannot (files on disk, vocabulary) are [`super::Project::validate`]'s.
 //!
-//! A database of another version is refused, never migrated: an older one
-//! opens with the release that made it, a newer one with a newer release.
+//! The schema of the earlier releases is brought to this one when a project
+//! opens (`super::upgrade`); any other version is refused: a newer one
+//! opens with a newer release.
 
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::Connection;
 
+use super::upgrade;
 use crate::error::{Error, Result};
 
 /// Schema version this engine reads and writes.
@@ -105,24 +107,60 @@ const SCHEMA: &str = "CREATE TABLE project (
         updated INTEGER NOT NULL
     ) STRICT;";
 
+/// Schema version of the database `db` (at `path`).
+fn version(db: &Connection, path: &Path) -> Result<i64> {
+    db.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(Error::database(path))
+}
+
 /// The version of the database `db` (at `path`), refused unless this
-/// engine's.
+/// engine's. The message names no path: it reaches the interface.
 fn check_version(db: &Connection, path: &Path) -> Result<()> {
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(Error::database(path))?;
-    match version {
+    match version(db, path)? {
         VERSION => Ok(()),
         v if v > VERSION => Err(Error::invalid(format!(
-            "{} has schema version {v}; this engine reads version {VERSION}: update accessmod",
-            path.display()
+            "this project was saved by a newer release of AccessMod (project schema {v}, this \
+             release reads {VERSION}): update AccessMod to open it"
         ))),
         v => Err(Error::invalid(format!(
-            "{} has schema version {v}, from an earlier alpha of AccessMod; this engine reads \
-             version {VERSION}: open it with the release that made it",
-            path.display()
+            "this project was saved by a development build of AccessMod (project schema {v}) \
+             that no release reads"
         ))),
     }
+}
+
+/// Bring the database `db` (at `path`) of the earlier releases' schema to
+/// this one: its files fingerprinted first, then one transaction holding
+/// the write lock.
+fn upgrade(db: &mut Connection, path: &Path) -> Result<()> {
+    // Another process may have brought it up since its version was read.
+    let raced = |db: &Connection| version(db, path).is_ok_and(|v| v != upgrade::FROM);
+    // The schema checked and the runs read in one snapshot; the files
+    // hashed after it.
+    let kept = (|| {
+        let read = db.unchecked_transaction().map_err(Error::database(path))?;
+        upgrade::check_v4(&read, path)?;
+        let done = upgrade::done_runs(&read, path)?;
+        drop(read);
+        upgrade::kept_files(path, done)
+    })();
+    let kept = match kept {
+        Ok(kept) => kept,
+        Err(_) if raced(db) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(Error::database(path))?;
+    if raced(&tx) {
+        return Ok(());
+    }
+    upgrade::check_v4(&tx, path)?;
+    upgrade::from_v4(&tx, path, SCHEMA, &kept)?;
+    tx.pragma_update(None, "user_version", VERSION)
+        .map_err(Error::database(path))?;
+    check_schema(&tx, path)?;
+    tx.commit().map_err(Error::database(path))
 }
 
 /// Check that the database `db` (at `path`) is of this engine's version
@@ -132,13 +170,20 @@ fn check_version(db: &Connection, path: &Path) -> Result<()> {
 /// none.
 pub fn check_schema(db: &Connection, path: &Path) -> Result<()> {
     check_version(db, path)?;
-    let reference = Connection::open_in_memory().map_err(Error::database(path))?;
-    reference
-        .execute_batch(SCHEMA)
-        .map_err(Error::database(path))?;
+    if !has_schema(db, SCHEMA).map_err(Error::database(path))? {
+        return Err(Error::invalid(format!(
+            "this project's database is not one AccessMod wrote: its schema differs from \
+             version {VERSION}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `db` holds exactly the objects `schema` creates. Nothing is
+/// left out (this engine never runs `ANALYZE`): a name is no proof of what
+/// an object is.
+pub(super) fn has_schema(db: &Connection, schema: &str) -> rusqlite::Result<bool> {
     type Object = (String, String, String, Option<String>);
-    // Nothing is left out (this engine never runs `ANALYZE`): a name is
-    // no proof of what an object is.
     let objects = |c: &Connection| -> rusqlite::Result<Vec<Object>> {
         let mut stmt = c.prepare(
             "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name, tbl_name",
@@ -146,19 +191,14 @@ pub fn check_schema(db: &Connection, path: &Path) -> Result<()> {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect()
     };
-    let found = objects(db).map_err(Error::database(path))?;
-    let expected = objects(&reference).map_err(Error::database(path))?;
-    if found != expected {
-        return Err(Error::invalid(format!(
-            "{} is not an AccessMod project database: its schema differs from version {VERSION}",
-            path.display()
-        )));
-    }
-    Ok(())
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(schema)?;
+    Ok(objects(db)? == objects(&reference)?)
 }
 
 /// Open the database at `path`: a new one with the schema when `create`,
-/// otherwise an existing one, checked to be of this engine's schema.
+/// otherwise an existing one, brought from the earlier releases' schema,
+/// checked to be of this engine's.
 pub fn open(path: &Path, create: bool) -> Result<Connection> {
     let flags = if create {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
@@ -182,6 +222,9 @@ pub fn open(path: &Path, create: bool) -> Result<Connection> {
             .map_err(Error::database(path))?;
         tx.commit().map_err(Error::database(path))?;
     } else {
+        if version(&db, path)? == upgrade::FROM {
+            upgrade(&mut db, path)?;
+        }
         check_schema(&db, path)?;
     }
     db.pragma_update(None, "journal_mode", "WAL")
@@ -215,12 +258,12 @@ mod tests {
         db.pragma_update(None, "user_version", VERSION + 1).unwrap();
         drop(db);
         let err = open(&path, false).unwrap_err();
-        assert!(err.to_string().contains("update accessmod"), "{err}");
+        assert!(err.to_string().contains("update AccessMod"), "{err}");
         let db = Connection::open(&path).unwrap();
-        db.pragma_update(None, "user_version", 4).unwrap();
+        db.pragma_update(None, "user_version", 3).unwrap();
         drop(db);
         let err = open(&path, false).unwrap_err();
-        assert!(err.to_string().contains("release that made it"), "{err}");
+        assert!(err.to_string().contains("no release reads"), "{err}");
     }
 
     #[test]

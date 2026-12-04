@@ -52,8 +52,10 @@ Code style, Rust and TypeScript, is in [`STYLE.md`](STYLE.md).
   validator share; the validator (`project/validate.rs`) keeps only what
   neither can hold (vocabulary, files on disk against the `files`
   inventory). Every durable file is in the inventory; a new file or naming
-  pattern goes there first, never around it. One schema version: a
-  database of another is refused, never migrated (alpha).
+  pattern goes there first, never around it. One schema version; a
+  project of the released schema is converted when it opens
+  (`project/upgrade.rs`, one transaction, tested from that schema as
+  frozen SQL), never left for the user to run; any other is refused.
 - **National scale**: a preview, a table or a legend never reads a whole
   grid or layer; overviews, statistics, tiles and paged queries do
   ([`docs/ui.md`](docs/ui.md), "Scale").

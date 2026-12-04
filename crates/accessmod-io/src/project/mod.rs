@@ -29,6 +29,7 @@ mod import;
 mod layout;
 mod package;
 mod runs;
+mod upgrade;
 mod validate;
 
 use std::path::{Component, Path, PathBuf};

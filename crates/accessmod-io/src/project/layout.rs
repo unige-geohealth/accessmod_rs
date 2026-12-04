@@ -1,6 +1,7 @@
 //! Where a project keeps its files, and in which formats: the one
 //! definition the writers and the validator share.
 
+use crate::analysis::Output;
 use crate::class::Kind;
 
 use super::{DATASETS_DIR, Id, RUNS_DIR};
@@ -46,6 +47,16 @@ pub(super) fn run_dir(id: Id) -> String {
 /// File `name` of run `id`.
 pub(super) fn run_file(id: Id, name: &str) -> String {
     format!("{RUNS_DIR}/{id}/{name}")
+}
+
+/// Files a run of an analysis of outputs `outputs` keeps itself rather
+/// than as datasets: its outputs of no class, then its reports.
+pub(super) fn run_own_files(outputs: &[Output]) -> impl Iterator<Item = &'static str> + '_ {
+    outputs
+        .iter()
+        .filter(|o| o.class.is_none())
+        .map(|o| o.file)
+        .chain(REPORTS.iter().copied())
 }
 
 /// Whether GDAL reads the file `path` (relative to the project): a
