@@ -216,6 +216,19 @@ fn migrate(db: &mut Connection, path: &Path) -> Result<()> {
     tx.commit().map_err(Error::database(path))
 }
 
+/// A new database at `path` with the schema of `version` (its migrations'
+/// SQL only), as an engine of that version wrote it.
+#[cfg(test)]
+pub(super) fn create_at_version(path: &Path, version: usize) -> Connection {
+    let db = Connection::open(path).expect("open");
+    for migration in &MIGRATIONS[..version] {
+        db.execute_batch(migration.sql).expect("schema");
+    }
+    db.pragma_update(None, "user_version", version as i64)
+        .expect("version");
+    db
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

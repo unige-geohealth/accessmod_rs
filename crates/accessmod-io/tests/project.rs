@@ -753,6 +753,23 @@ fn project_files_round_trip_with_or_without_results() {
     .expect_err("vrt");
     assert!(err.to_string().contains("not a supported file"), "{err}");
     assert!(!dir.path().join("bad").exists());
+    // A dataset file changed after the project registered it: a valid
+    // GeoTIFF whose size and hash the manifest vouches for, not the record.
+    let dem = std::fs::read(project.root().join("datasets/1.tif")).expect("dem");
+    let changed = repack(&[], Some(("datasets/2.tif", &dem)));
+    let err = Project::import_package(
+        &changed,
+        &dir.path().join("bad"),
+        Limits::default(),
+        Monitor::QUIET,
+    )
+    .expect_err("changed file");
+    assert!(
+        err.to_string()
+            .contains("differs from the one the project registered"),
+        "{err}"
+    );
+    assert!(!dir.path().join("bad").exists());
     // The light copy itself, repacked unchanged, imports.
     let same = repack(&[], None);
     Project::import_package(
@@ -762,6 +779,20 @@ fn project_files_round_trip_with_or_without_results() {
         Monitor::QUIET,
     )
     .expect("repacked");
+    // A record (not the DEM's) whose summary no longer decodes.
+    rusqlite::Connection::open(dir.path().join("light/project.sqlite"))
+        .and_then(|c| c.execute("UPDATE datasets SET preview = '{' WHERE id = 3", []))
+        .expect("damage");
+    let damaged = repack(&[], None);
+    let err = Project::import_package(
+        &damaged,
+        &dir.path().join("bad"),
+        Limits::default(),
+        Monitor::QUIET,
+    )
+    .expect_err("summary");
+    assert!(err.to_string().contains("summary of dataset 3"), "{err}");
+    assert!(!dir.path().join("bad").exists());
     // No staging directory left behind.
     assert!(
         std::fs::read_dir(dir.path())
@@ -769,6 +800,88 @@ fn project_files_round_trip_with_or_without_results() {
             .flatten()
             .all(|e| !e.file_name().to_string_lossy().starts_with(".import-"))
     );
+}
+
+/// A project file keeps its database consistent: without results, the run
+/// outputs it leaves out take with them the links of the runs that read
+/// them (no row points at a missing one, in the file itself); the manifest
+/// counts every run kept, operations included.
+#[test]
+fn project_files_keep_their_database_consistent() {
+    use accessmod_io::archive::{Limits, extract, manifest};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let project = project_with_inputs(dir.path());
+    let settings = settings(64 << 20, 1);
+    let raw = project
+        .import(
+            &dir.path().join("lc.tif"),
+            DataClass::LandCover,
+            &tags(&["raw"]),
+            &ImportOptions::default(),
+            &settings,
+            &|| false,
+        )
+        .expect("land cover");
+    let merge = json!({
+        "schema_version": 1,
+        "dem": "datasets/1.tif",
+        "stack": [{"type": "land_cover", "path": raw.file}],
+    });
+    let merged = project
+        .run_named(
+            "merge-land-cover",
+            &merge,
+            &tags(&["chain"]),
+            false,
+            &settings,
+            Monitor::QUIET,
+        )
+        .expect("merge");
+    let output = merged
+        .datasets
+        .iter()
+        .map(|&id| project.dataset(id).expect("output"))
+        .find(|d| d.class == DataClass::LandCoverMerged)
+        .expect("merged land cover");
+    let mut job = travel_time_job();
+    job["land_cover"] = json!(output.file);
+    let reader = project
+        .run_named("travel-time", &job, &[], false, &settings, Monitor::QUIET)
+        .expect("travel time");
+    assert!(reader.inputs.contains(&output.id), "{:?}", reader.inputs);
+    project
+        .record_operation("note", &json!({}), 0, "done", &json!(null))
+        .expect("operation");
+
+    let exports = dir.path().join("exports");
+    for results in [false, true] {
+        let file = project
+            .export_package(&exports, results, Monitor::QUIET)
+            .expect("export");
+        let raw = dir.path().join(format!("raw-{results}"));
+        extract(&file, &raw, Limits::default(), Monitor::QUIET).expect("extract");
+        let db = rusqlite::Connection::open(raw.join("project.sqlite")).expect("db");
+        let dangling: i64 = db
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .expect("foreign key check");
+        assert_eq!(dangling, 0, "results: {results}");
+        let content = manifest(&file, Limits::default())
+            .expect("manifest")
+            .content;
+        assert_eq!(content["runs"], 3, "{content}");
+        let copy = Project::import_package(
+            &file,
+            &dir.path().join(format!("copy-{results}")),
+            Limits::default(),
+            Monitor::QUIET,
+        )
+        .expect("import");
+        let inputs = copy.run_record(reader.id).expect("run").inputs;
+        assert_eq!(inputs.contains(&output.id), results, "{inputs:?}");
+    }
 }
 
 #[test]

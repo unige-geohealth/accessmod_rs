@@ -173,25 +173,11 @@ impl Project {
         self.db
             .execute("VACUUM INTO ?1", [snapshot.to_string_lossy()])
             .map_err(self.db_error())?;
-        let copy = rusqlite::Connection::open(snapshot).map_err(Error::database(snapshot))?;
-        // Only ready datasets travel; without results, only those that are
-        // not run outputs.
-        copy.execute("DELETE FROM datasets WHERE state != 'ready'", [])
+        let mut copy = rusqlite::Connection::open(snapshot).map_err(Error::database(snapshot))?;
+        prune_snapshot(&mut copy, results).map_err(Error::database(snapshot))?;
+        let runs: i64 = copy
+            .query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))
             .map_err(Error::database(snapshot))?;
-        // Unfinished runs stay behind: this export itself, and analyses whose
-        // outputs are partial (imported, they would only read "interrupted").
-        copy.execute_batch(
-            "DELETE FROM runs WHERE status IN ('queued', 'running');
-             DELETE FROM run_inputs WHERE run NOT IN (SELECT id FROM runs);",
-        )
-        .map_err(Error::database(snapshot))?;
-        if !results {
-            copy.execute(
-                "DELETE FROM datasets WHERE file NOT LIKE ?1",
-                [format!("{DATASETS_DIR}/%")],
-            )
-            .map_err(Error::database(snapshot))?;
-        }
         let files: Vec<String> = {
             let mut stmt = copy
                 .prepare("SELECT file FROM datasets ORDER BY id")
@@ -256,7 +242,7 @@ impl Project {
             name: name.to_owned(),
             description: description.to_owned(),
             datasets: files.len(),
-            runs: run_dirs.len(),
+            runs: usize::try_from(runs).unwrap_or(0),
             results,
         };
         let content =
@@ -303,6 +289,7 @@ impl Project {
             check_database(&staging.join(DB_FILE))?;
             let project = Project::open(staging)?;
             project.check_files()?;
+            project.check_fingerprints(&manifest)?;
             // A usable project: its metadata, grid and DEM.
             let info = project.info()?;
             project.dataset(info.dem)?;
@@ -357,6 +344,35 @@ impl Project {
             project.rename(name, &description)?;
         }
         Ok((project, "imported".to_owned()))
+    }
+
+    /// Every ready dataset was written in the file as the project recorded
+    /// it: the manifest (whose sizes and hashes [`archive::extract`] checked)
+    /// gives its file the size and SHA-256 of its record. A file changed
+    /// after it was registered would otherwise travel with a stale
+    /// fingerprint and summary.
+    fn check_fingerprints(&self, manifest: &archive::Manifest) -> Result<()> {
+        let written: std::collections::HashMap<&str, &archive::ManifestFile> = manifest
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f))
+            .collect();
+        // Every ready record decodes too (class, tags, origin, summary); its
+        // errors name the dataset.
+        for record in self.datasets(None)? {
+            let (id, file) = (record.id, &record.file);
+            let Some(entry) = written.get(file.as_str()) else {
+                return Err(Error::invalid(format!(
+                    "dataset {id}: its file {file} is not listed in the manifest"
+                )));
+            };
+            if (record.sha256.as_str(), record.bytes) != (entry.sha256.as_str(), entry.bytes) {
+                return Err(Error::invalid(format!(
+                    "dataset {id}: its file {file} differs from the one the project registered"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Every ready dataset's file is inside the project and reads nothing
@@ -417,8 +433,48 @@ const SIDECARS: &[&str] = &[
     ".aux.xml", ".aux", ".msk", ".vrt", ".tfw", ".tifw", ".wld", ".rrd", ".ige", ".xml", ".ovr.ovr",
 ];
 
+/// Remove from the snapshot `copy` what a project file leaves behind, in one
+/// transaction with foreign keys enforced, so no row is left pointing at a
+/// removed one: datasets not ready, unfinished runs (this export itself, and
+/// analyses whose outputs are partial: imported, they would only read
+/// "interrupted") and, without `results`, run outputs.
+fn prune_snapshot(copy: &mut rusqlite::Connection, results: bool) -> rusqlite::Result<()> {
+    copy.pragma_update(None, "foreign_keys", "ON")?;
+    let tx = copy.transaction()?;
+    tx.execute("DELETE FROM datasets WHERE state != 'ready'", [])?;
+    tx.execute_batch(
+        "UPDATE datasets SET run = NULL WHERE run IN
+             (SELECT id FROM runs WHERE status IN ('queued', 'running'));
+         DELETE FROM runs WHERE status IN ('queued', 'running');",
+    )?;
+    if !results {
+        tx.execute(
+            "DELETE FROM datasets WHERE file NOT LIKE ?1",
+            [format!("{DATASETS_DIR}/%")],
+        )?;
+    }
+    tx.commit()
+}
+
+/// The first row of `db` that points at a missing row, as `table → parent`:
+/// one row read, whatever the database holds.
+fn foreign_key_violation(db: &rusqlite::Connection) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    db.query_row(
+        "SELECT \"table\", parent FROM pragma_foreign_key_check LIMIT 1",
+        [],
+        |r| {
+            let table: String = r.get(0)?;
+            let parent: String = r.get(1)?;
+            Ok(format!("{table} → {parent}"))
+        },
+    )
+    .optional()
+}
+
 /// A database from a file: exactly this engine's schema (checked first,
-/// reading nothing but it), then intact.
+/// reading nothing but it), then intact, with no row pointing at a missing
+/// one.
 fn check_database(path: &Path) -> Result<()> {
     if !path.is_file() {
         return Err(Error::invalid(format!("the project file has no {DB_FILE}")));
@@ -435,5 +491,80 @@ fn check_database(path: &Path) -> Result<()> {
     if check != "ok" {
         return Err(Error::invalid(format!("{DB_FILE} is damaged: {check}")));
     }
+    // Files from earlier versions (schema 2 on: run inputs) may link a
+    // recorded run to a dataset a project file without results left out:
+    // that link means nothing here. Any other dangling row is refused.
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(Error::database(path))?;
+    if version >= 2 {
+        db.execute(
+            "DELETE FROM run_inputs WHERE dataset NOT IN (SELECT id FROM datasets)
+                 AND run IN (SELECT id FROM runs)",
+            [],
+        )
+        .map_err(Error::database(path))?;
+    }
+    if let Some(row) = foreign_key_violation(&db).map_err(Error::database(path))? {
+        return Err(Error::invalid(format!(
+            "{DB_FILE} is inconsistent: a row points at a missing one ({row})"
+        )));
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::db::{VERSION, create_at_version};
+
+    const ROWS: &str = "INSERT INTO runs (id, analysis, tags, job, status, output_dir, started)
+         VALUES (1, 'travel-time', '[]', '{}', 'done', 'runs/1', 0);
+         INSERT INTO datasets (id, class, tags, tags_key, file, state, origin, run, created)
+         VALUES (1, 'rDem', '[]', '', 'datasets/1.tif', 'ready', '{}', NULL, 0);";
+
+    #[test]
+    fn databases_before_run_inputs_are_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        create_at_version(&path, 1).execute_batch(ROWS).unwrap();
+        check_database(&path).expect("schema 1");
+    }
+
+    #[test]
+    fn dangling_rows_are_refused_but_left_out_inputs_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |name: &str, rows: &str| {
+            let path = dir.path().join(name);
+            let db = create_at_version(&path, VERSION as usize);
+            // Rows a damaged file could hold: written without enforcement.
+            db.pragma_update(None, "foreign_keys", "OFF").unwrap();
+            db.execute_batch(ROWS).unwrap();
+            db.execute_batch(rows).unwrap();
+            drop(db);
+            (check_database(&path), path)
+        };
+        // A recorded run that read a dataset left out of the file: the
+        // link goes.
+        let (result, path) = check("left-out.sqlite", "INSERT INTO run_inputs VALUES (1, 9);");
+        result.expect("left-out input dropped");
+        let links: i64 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM run_inputs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0);
+        // A link with neither its run nor its dataset, a dataset of a missing
+        // run: refused.
+        for (name, rows) in [
+            ("no-run.sqlite", "INSERT INTO run_inputs VALUES (8, 9);"),
+            (
+                "dataset-run.sqlite",
+                "INSERT INTO datasets (id, class, tags, tags_key, file, state, origin, run, created)
+                 VALUES (2, 'rTravelTime', '[]', '', 'runs/7/t.tif', 'ready', '{}', 7, 0);",
+            ),
+        ] {
+            let err = check(name, rows).0.expect_err(name);
+            assert!(err.to_string().contains("is inconsistent"), "{err}");
+        }
+    }
 }

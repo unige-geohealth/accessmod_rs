@@ -1208,14 +1208,20 @@ impl DatasetRow {
         Ok(DatasetRecord {
             id: self.id,
             class: DataClass::from_code(&self.class).ok_or_else(|| {
-                Error::invalid(format!("project database: unknown class {}", self.class))
+                Error::invalid(format!(
+                    "project database: unknown class {} of dataset {}",
+                    self.class, self.id
+                ))
             })?,
-            tags: decode(&self.tags, "tags")?,
+            tags: decode(&self.tags, &format!("tags of dataset {}", self.id))?,
             file: self.file,
-            origin: decode(&self.origin, "origin")?,
+            origin: decode(&self.origin, &format!("origin of dataset {}", self.id))?,
             sha256: self.sha256.unwrap_or_default(),
             bytes: self.bytes.unwrap_or(0) as u64,
-            summary: decode(self.preview.as_deref().unwrap_or("null"), "summary")?,
+            summary: decode(
+                self.preview.as_deref().unwrap_or("null"),
+                &format!("summary of dataset {}", self.id),
+            )?,
             created: self.created,
         })
     }
