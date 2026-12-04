@@ -111,7 +111,7 @@ pub fn create(
                     cancelled,
                 )?;
             }
-            project.set_meta("demo", "1")
+            project.mark_demo()
         },
     )
 }

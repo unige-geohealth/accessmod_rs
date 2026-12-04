@@ -273,7 +273,7 @@ pub fn csv_table(path: &Path, key: &str) -> BTreeMap<String, BTreeMap<String, St
 /// that the project format does not account for fails where it appears.
 pub fn assert_valid(project: &crate::project::Project) {
     let validation = project
-        .validate(crate::project::Level::Full, Monitor::QUIET)
+        .validate_idle(crate::project::Level::Full, Monitor::QUIET)
         .expect("validation runs");
     assert!(
         validation.is_valid(),

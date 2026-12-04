@@ -1531,7 +1531,7 @@ pub fn build(
             manifest.not_ready = not_ready;
             let text =
                 serde_json::to_string(&manifest).map_err(|e| Error::invalid(e.to_string()))?;
-            project.set_meta("creator", &text)
+            project.set_creator(&text)
         },
     )?;
     Ok((project, manifest))

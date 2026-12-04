@@ -13,7 +13,7 @@ use super::import::summarise;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Id, Origin, Project, RUNS_DIR, check_relative, decode, json, now};
+use super::{Id, Origin, Project, RUNS_DIR, check_relative, decode, json, layout, now};
 use crate::analysis::{Analysis, ForAnalysis, LintContext, Monitor, by_name};
 use crate::class::DataClass;
 use crate::error::{Error, Result};
@@ -178,7 +178,8 @@ impl LintContext for Project {
         let preview: Option<String> = self
             .db
             .query_row(
-                "SELECT preview FROM datasets WHERE file = ?1 AND state = 'ready'",
+                "SELECT d.preview FROM files f JOIN datasets d ON d.id = f.dataset
+                 WHERE f.path = ?1 AND d.state = 'ready'",
                 [key],
                 |r| r.get(0),
             )
@@ -226,7 +227,8 @@ impl Project {
             let found: Option<(Id, String)> = self
                 .db
                 .query_row(
-                    "SELECT id, class FROM datasets WHERE file = ?1 AND state = 'ready'",
+                    "SELECT d.id, d.class FROM files f JOIN datasets d ON d.id = f.dataset
+                     WHERE f.path = ?1 AND d.state = 'ready'",
                     [path],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -316,13 +318,13 @@ impl Project {
         self.check_job::<A>(document)?;
         self.db
             .execute(
-                "INSERT INTO runs (analysis, tags, job, status, output_dir, started, overwrite)
-                 VALUES (?1, '[]', ?2, 'queued', '', ?3, ?4)",
+                "INSERT INTO runs (kind, analysis, tags, job, status, output_dir, started, overwrite)
+                 VALUES ('analysis', ?1, '[]', ?2, 'queued', '', ?3, ?4)",
                 params![A::NAME, json(document)?, now(), overwrite],
             )
             .map_err(self.db_error())?;
         let id = self.db.last_insert_rowid();
-        let output_dir = format!("{RUNS_DIR}/{id}");
+        let output_dir = layout::run_dir(id);
         let tags = if tags.is_empty() {
             super::normalize_tags(&[A::NAME.replace('-', "_"), format!("run{id}")])
         } else {
@@ -442,6 +444,11 @@ impl Project {
             Ok(report) => {
                 monitor.stage("register");
                 if let Err(error) = self.register_outputs::<A>(&record, report, settings, monitor) {
+                    // Nothing records its files: they go before the run
+                    // ends (`recover` removes them after a crash).
+                    if self.owns_dir(Path::new(&record.output_dir)) {
+                        let _ = std::fs::remove_dir_all(self.root.join(&record.output_dir));
+                    }
                     self.close_run(id, RunStatus::Failed, None, Some(&error))?;
                     return Err(error);
                 }
@@ -476,26 +483,42 @@ impl Project {
             bytes: u64,
         }
         let mut ready: Vec<Ready> = Vec::new();
+        // Files kept with the run only: its reports, the outputs of no class.
+        let mut own: Vec<(String, crate::report::Fingerprint)> = Vec::new();
+        let fingerprint = |path: &Path| {
+            crate::report::fingerprints(&[("output", path)], monitor.cancelled())?
+                .pop()
+                .ok_or_else(|| Error::invalid("no fingerprint"))
+        };
+        let written = |name: &str| self.root.join(layout::run_file(record.id, name)).is_file();
         let summarised = A::OUTPUTS
             .iter()
-            .filter_map(|o| o.class.map(|class| (o.file, class)))
-            .filter(|(name, _)| self.root.join(&record.output_dir).join(name).is_file())
-            .try_for_each(|(name, class)| {
-                let file = format!("{}/{name}", record.output_dir);
+            .filter(|o| written(o.file))
+            .try_for_each(|output| {
+                let file = layout::run_file(record.id, output.file);
                 let path = self.resolve(Path::new(&file))?;
+                let Some(class) = output.class else {
+                    own.push((file, fingerprint(&path)?));
+                    return Ok(());
+                };
                 let summary = summarise(&path, class, settings, monitor.cancelled())?;
-                let fingerprint =
-                    crate::report::fingerprints(&[("output", &path)], monitor.cancelled())?
-                        .pop()
-                        .ok_or_else(|| Error::invalid("no fingerprint"))?;
+                let fingerprint = fingerprint(&path)?;
                 ready.push(Ready {
                     file,
-                    name,
+                    name: output.file,
                     class,
                     summary: json(&summary)?,
                     sha256: fingerprint.sha256,
                     bytes: fingerprint.bytes,
                 });
+                Ok(())
+            })
+            .and_then(|()| {
+                for name in layout::REPORTS.iter().filter(|n| written(n)) {
+                    let file = layout::run_file(record.id, name);
+                    let path = self.resolve(Path::new(&file))?;
+                    own.push((file, fingerprint(&path)?));
+                }
                 Ok(())
             });
         let mut replaced: Vec<super::DatasetRecord> = Vec::new();
@@ -529,20 +552,42 @@ impl Project {
                     };
                     self.db
                         .execute(
-                            "INSERT INTO datasets (class, tags, tags_key, file, state, origin, run,
-                             sha256, bytes, preview, created)
-                             VALUES (?1, ?2, ?3, ?4, 'ready', ?5, ?6, ?7, ?8, ?9, ?10)",
+                            "INSERT INTO datasets (class, tags, tags_key, state, origin, run,
+                             preview, created)
+                             VALUES (?1, ?2, ?3, 'ready', ?4, ?5, ?6, ?7)",
                             params![
                                 output.class.code(),
                                 json(&record.tags)?,
                                 record.tags.join("_"),
-                                output.file,
                                 json(&origin)?,
                                 record.id,
-                                output.sha256,
-                                output.bytes as i64,
                                 output.summary,
                                 now()
+                            ],
+                        )
+                        .map_err(self.db_error())?;
+                    self.db
+                        .execute(
+                            "INSERT INTO files (path, dataset, bytes, sha256)
+                             VALUES (?1, ?2, ?3, ?4)",
+                            params![
+                                output.file,
+                                self.db.last_insert_rowid(),
+                                output.bytes as i64,
+                                output.sha256
+                            ],
+                        )
+                        .map_err(self.db_error())?;
+                }
+                for (file, fingerprint) in &own {
+                    self.db
+                        .execute(
+                            "INSERT INTO files (path, run, bytes, sha256) VALUES (?1, ?2, ?3, ?4)",
+                            params![
+                                file,
+                                record.id,
+                                fingerprint.bytes as i64,
+                                fingerprint.sha256
                             ],
                         )
                         .map_err(self.db_error())?;
@@ -840,6 +885,17 @@ impl Project {
                 self.remove_dataset(dataset)?;
             }
         }
+        // The files only the run accounts for go with its record.
+        let own: Vec<String> = {
+            let mut stmt = self
+                .db
+                .prepare("SELECT path FROM files WHERE run = ?1")
+                .map_err(self.db_error())?;
+            stmt.query_map([id], |r| r.get(0))
+                .map_err(self.db_error())?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(self.db_error())?
+        };
         (|| {
             let tx = self.db.unchecked_transaction()?;
             tx.execute("UPDATE datasets SET run = NULL WHERE run = ?1", [id])?;
@@ -850,51 +906,23 @@ impl Project {
             tx.commit()
         })()
         .map_err(self.db_error())?;
-        // Only the directory a run of this project owns, `runs/<id>`; a run
-        // from a project file may name another.
-        if record.output_dir == format!("{RUNS_DIR}/{id}") {
+        // Only the project's own directory, never through a link.
+        if !record.output_dir.is_empty() && self.owns_dir(Path::new(&record.output_dir)) {
             let kept: i64 = self
                 .db
                 .query_row(
-                    "SELECT COUNT(*) FROM datasets WHERE substr(file, 1, length(?1) + 1) = ?1 || '/'",
+                    "SELECT COUNT(*) FROM files WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'",
                     [&record.output_dir],
                     |r| r.get(0),
                 )
                 .map_err(self.db_error())?;
-            let dir = self.resolve(Path::new(&record.output_dir))?;
-            // Only the project's own directory, never through a link.
-            if !self.owns_dir(Path::new(&record.output_dir)) {
-                // Nothing there, or nothing of this project.
-            } else if kept == 0 {
+            let dir = self.root.join(&record.output_dir);
+            if kept == 0 {
                 std::fs::remove_dir_all(&dir).map_err(Error::file(&dir))?;
             } else {
-                // The datasets stay; the files only the run accounted for go
-                // with it: its reports and the outputs it declares, kept
-                // with the run.
-                let owned = super::validate::run_files(&record.analysis);
-                let entries = std::fs::read_dir(&dir)
-                    .map_err(Error::file(&dir))?
-                    .flatten()
-                    .collect::<Vec<_>>();
-                for entry in entries {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if !owned.contains(&name) {
-                        continue;
-                    }
-                    let file = format!("{}/{name}", record.output_dir);
-                    let dataset: bool = self
-                        .db
-                        .query_row(
-                            "SELECT EXISTS (SELECT 1 FROM datasets
-                             WHERE file = ?1 OR file || '.ovr' = ?1)",
-                            [&file],
-                            |r| r.get(0),
-                        )
-                        .map_err(self.db_error())?;
-                    if !dataset && entry.file_type().is_ok_and(|t| t.is_file()) {
-                        let path = entry.path();
-                        std::fs::remove_file(&path).map_err(Error::file(&path))?;
-                    }
+                // The datasets stay, with their overviews.
+                for file in own {
+                    self.remove_files(&file)?;
                 }
             }
         }
@@ -1133,7 +1161,8 @@ impl Project {
     }
 }
 
-/// Record datasets `inputs` as read by run `run`, each still ready: one
+/// Record datasets `inputs` as read by run `run`, each still ready, with
+/// its file and fingerprint, kept when the dataset goes (an overwrite): one
 /// being removed is refused (the outer error is the database's).
 fn link_inputs(
     tx: &rusqlite::Transaction<'_>,
@@ -1145,8 +1174,10 @@ fn link_inputs(
     inputs.dedup();
     for dataset in inputs {
         let linked = tx.execute(
-            "INSERT INTO run_inputs (run, dataset)
-             SELECT ?1, id FROM datasets WHERE id = ?2 AND state = 'ready'",
+            "INSERT INTO run_inputs (run, dataset, path, class, tags, sha256, bytes)
+             SELECT ?1, d.id, f.path, d.class, d.tags, f.sha256, f.bytes
+             FROM datasets d JOIN files f ON f.dataset = d.id
+             WHERE d.id = ?2 AND d.state = 'ready'",
             [run, dataset],
         )?;
         if linked != 1 {

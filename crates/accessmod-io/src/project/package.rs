@@ -2,16 +2,16 @@
 //! project in one zip, to move it to another machine or keep it.
 //!
 //! The zip holds `project.sqlite` (a consistent snapshot, `VACUUM INTO`,
-//! even while the project is used), the file of every ready dataset with its
-//! overviews (`.ovr`: a project opens ready to preview), and the `run.json`
-//! of each run directory; `manifest.json` lists every file with its SHA-256
-//! ([`crate::archive`]). Without results, run outputs are left out and the
-//! runs keep only their jobs: a smaller file that replays.
+//! even while the project is used) and every file of its inventory, with
+//! the overviews of rasters (`.ovr`: a project opens ready to preview);
+//! `manifest.json` lists every file with its SHA-256 ([`crate::archive`]).
+//! Without results, run outputs are left out and the runs keep their jobs
+//! and reports: a smaller file that replays.
 //!
 //! Importing treats the file as hostile: it is extracted by
-//! [`crate::archive::extract`] into a new directory, its database must pass
-//! SQLite's `quick_check`, hold no trigger nor view, open with this engine
-//! (migrations, newer versions refused), and name only files inside it.
+//! [`crate::archive::extract`] into a new directory, its database must have
+//! exactly this engine's schema, and the project must pass
+//! [`Project::validate`] in full, its inventory agreeing with the manifest.
 
 use crate::analysis::Monitor;
 use std::path::{Path, PathBuf};
@@ -19,11 +19,10 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{DATASETS_DIR, DB_FILE, Id, Project, RUNS_DIR, now};
+use super::{DATASETS_DIR, DB_FILE, Project, layout, now};
 use crate::archive::{self, Entry, Limits, Source};
 use crate::error::{Error, Result};
 use crate::output::{Work, WorkDir};
-use rusqlite::OptionalExtension;
 
 /// `format` of a project file's manifest.
 pub const PACKAGE_FORMAT: &str = "am6p";
@@ -176,26 +175,19 @@ impl Project {
             .map_err(self.db_error())?;
         let mut copy = rusqlite::Connection::open(snapshot).map_err(Error::database(snapshot))?;
         prune_snapshot(&mut copy, results).map_err(Error::database(snapshot))?;
-        let runs: i64 = copy
-            .query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))
-            .map_err(Error::database(snapshot))?;
+        let count = |table: &str| -> Result<usize> {
+            copy.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|n| usize::try_from(n).unwrap_or(0))
+            .map_err(Error::database(snapshot))
+        };
+        let (runs, datasets) = (count("runs")?, count("datasets")?);
         let files: Vec<String> = {
             let mut stmt = copy
-                .prepare("SELECT file FROM datasets ORDER BY id")
+                .prepare("SELECT path FROM files ORDER BY id")
                 .map_err(Error::database(snapshot))?;
             stmt.query_map([], |r| r.get(0))
-                .map_err(Error::database(snapshot))?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(Error::database(snapshot))?
-        };
-        let run_dirs: Vec<(String, String)> = {
-            let mut stmt = copy
-                .prepare(
-                    "SELECT output_dir, analysis FROM runs
-                     WHERE output_dir != '' AND kind = 'analysis' ORDER BY id",
-                )
-                .map_err(Error::database(snapshot))?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
                 .map_err(Error::database(snapshot))?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(Error::database(snapshot))?
@@ -218,29 +210,16 @@ impl Project {
         };
         for file in &files {
             add(&mut entries, file.clone())?;
-            let overview = format!("{file}.ovr");
-            if self.root.join(&overview).is_file() {
+            let overview = format!("{file}{}", layout::OVERVIEW);
+            if layout::has_overviews(file) && self.root.join(&overview).is_file() {
                 add(&mut entries, overview)?;
-            }
-        }
-        if results {
-            // The files each run owns: its reports and the outputs it
-            // declares, those kept only with the run (e.g.
-            // nearest_facility.json) too; nothing else its directory holds.
-            for (run_dir, analysis) in &run_dirs {
-                for name in super::validate::run_files(analysis) {
-                    let file = format!("{run_dir}/{name}");
-                    if self.root.join(&file).is_file() {
-                        add(&mut entries, file)?;
-                    }
-                }
             }
         }
         let content = PackageContent {
             name: name.to_owned(),
             description: description.to_owned(),
-            datasets: files.len(),
-            runs: usize::try_from(runs).unwrap_or(0),
+            datasets,
+            runs,
             results,
         };
         let content =
@@ -284,31 +263,18 @@ impl Project {
                 )));
             }
             monitor.stage(STAGE_CHECK);
-            check_database(&staging.join(DB_FILE))?;
+            if !staging.join(DB_FILE).is_file() {
+                return Err(Error::invalid(format!("the project file has no {DB_FILE}")));
+            }
+            // Exactly this engine's schema, before anything else is read.
             let project = Project::open(staging)?;
-            project.check_files()?;
+            // The files are those of the inventory, as it records them (the
+            // manifest's hashes were checked on extraction), before any is
+            // opened.
             project.check_fingerprints(&manifest)?;
-            // A usable project: its metadata, grid and DEM.
-            let info = project.info()?;
-            project.dataset(info.dem)?;
-            project
-                .db
-                .execute("DELETE FROM meta WHERE key = 'demo'", [])
-                .map_err(project.db_error())?;
-            // A restored copy is another project than the one exported.
-            project.set_meta(super::INSTANCE, &super::fresh_instance())?;
-            // Runs left unfinished in the file are interrupted here.
-            project
-                .db
-                .execute(
-                    "UPDATE runs SET status = 'interrupted', finished = ?1
-                         WHERE status IN ('queued', 'running')",
-                    [now()],
-                )
-                .map_err(project.db_error())?;
-            // Exactly what this engine writes; the hashes were just checked
-            // against the manifest, the sizes and the rest are checked here.
-            let validation = project.validate_with(super::Level::Full, false, monitor)?;
+            // Exactly what this engine writes, nothing in progress (an
+            // export leaves unfinished work out).
+            let validation = project.validate_with(super::Level::Full, false, true, monitor)?;
             if !validation.is_valid() {
                 let issues = validation
                     .findings
@@ -317,6 +283,8 @@ impl Project {
                     .collect();
                 return Err(Error::Validation { issues });
             }
+            // A restored copy is another project than the one exported.
+            project.renew()?;
             // Cancelled meanwhile: nothing is published.
             if monitor.is_cancelled() {
                 return Err(Error::Cancelled);
@@ -359,114 +327,77 @@ impl Project {
         Ok((project, "imported".to_owned()))
     }
 
-    /// Every ready dataset was written in the file as the project recorded
-    /// it: the manifest (whose sizes and hashes [`archive::extract`] checked)
-    /// gives its file the size and SHA-256 of its record. A file changed
-    /// after it was registered would otherwise travel with a stale
-    /// fingerprint and summary.
+    /// The project file holds the database and the files of the inventory,
+    /// with the overviews of its rasters, and nothing else; each was
+    /// written as the project recorded it: the manifest (whose sizes and
+    /// hashes [`archive::extract`] checked) gives it the size and SHA-256
+    /// of its record. A file changed after it was recorded would otherwise
+    /// travel with a stale fingerprint and summary.
     fn check_fingerprints(&self, manifest: &archive::Manifest) -> Result<()> {
         let written: std::collections::HashMap<&str, &archive::ManifestFile> = manifest
             .files
             .iter()
             .map(|f| (f.path.as_str(), f))
             .collect();
-        // Every ready record decodes too (class, tags, origin, summary); its
-        // errors name the dataset.
-        for record in self.datasets(None)? {
-            let (id, file) = (record.id, &record.file);
-            let Some(entry) = written.get(file.as_str()) else {
-                return Err(Error::invalid(format!(
-                    "dataset {id}: its file {file} is not listed in the manifest"
-                )));
-            };
-            if (record.sha256.as_str(), record.bytes) != (entry.sha256.as_str(), entry.bytes) {
-                return Err(Error::invalid(format!(
-                    "dataset {id}: its file {file} differs from the one the project registered"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Every dataset is ready (an export writes no other: one being
-    /// imported or deleted would be a deletion `recover` carries out);
-    /// every dataset's file is inside the project and reads nothing but
-    /// itself (as an upload: [`super::check_self_contained`]); no other
-    /// file GDAL would read beside a dataset (sidecars) is there.
-    fn check_files(&self) -> Result<()> {
-        let unfinished: Option<Id> = self
-            .db
-            .query_row(
-                "SELECT id FROM datasets WHERE state != 'ready' LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(self.db_error())?;
-        if let Some(id) = unfinished {
-            return Err(Error::invalid(format!(
-                "dataset {id} is being imported or deleted; a project file holds none"
-            )));
-        }
-        let files: Vec<String> = {
-            let mut stmt = self
-                .db
-                .prepare("SELECT file FROM datasets WHERE state = 'ready'")
-                .map_err(self.db_error())?;
-            stmt.query_map([], |r| r.get(0))
-                .map_err(self.db_error())?
-                .collect::<rusqlite::Result<_>>()
-                .map_err(self.db_error())?
+        let recorded = |path: &str| -> Result<bool> {
+            self.db
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1)",
+                    [path],
+                    |r| r.get(0),
+                )
+                .map_err(self.db_error())
         };
-        for file in files {
-            if !(file.starts_with(&format!("{DATASETS_DIR}/"))
-                || file.starts_with(&format!("{RUNS_DIR}/")))
-            {
+        for path in written.keys() {
+            let overview_of = path
+                .strip_suffix(layout::OVERVIEW)
+                .filter(|raster| layout::has_overviews(raster));
+            let known = *path == DB_FILE
+                || recorded(path)?
+                || match overview_of {
+                    Some(raster) => recorded(raster)?,
+                    None => false,
+                };
+            if !known {
                 return Err(Error::invalid(format!(
-                    "dataset file {file} is not a project path"
+                    "{path}: a file no record of the project accounts for"
                 )));
             }
-            let path = self.resolve_existing(Path::new(&file))?;
-            if !path.is_file() {
-                return Err(Error::invalid(format!("dataset file {file} is missing")));
-            }
-            super::check_self_contained(&path)?;
-            let overview = crate::preview::overview_path(&path);
-            if overview.is_file() {
-                super::check_self_contained(&overview)?;
-            }
         }
-        let mut pending = vec![self.root.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir)
-                .map_err(Error::file(&dir))?
-                .flatten()
-            {
-                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    pending.push(entry.path());
-                } else if SIDECARS.iter().any(|s| name.ends_with(s)) {
-                    return Err(Error::invalid(format!(
-                        "{name}: a file GDAL would read beside a dataset; project files hold none"
-                    )));
-                }
+        let mut stmt = self
+            .db
+            .prepare("SELECT path, sha256, bytes FROM files ORDER BY id")
+            .map_err(self.db_error())?;
+        let mut rows = stmt.query([]).map_err(self.db_error())?;
+        while let Some(row) = rows.next().map_err(self.db_error())? {
+            let path: String = row.get(0).map_err(self.db_error())?;
+            let sha256: Option<String> = row.get(1).map_err(self.db_error())?;
+            let bytes: Option<i64> = row.get(2).map_err(self.db_error())?;
+            let recorded = sha256.zip(bytes.and_then(|b| u64::try_from(b).ok()));
+            let listed = written
+                .get(path.as_str())
+                .map(|e| (e.sha256.clone(), e.bytes));
+            if listed.is_none() {
+                return Err(Error::invalid(format!(
+                    "{path} is not listed in the manifest"
+                )));
+            }
+            if recorded != listed {
+                return Err(Error::invalid(format!(
+                    "{path} differs from the file the project recorded"
+                )));
             }
         }
         Ok(())
     }
 }
 
-/// Files GDAL reads beside a raster or a vector on its own (metadata, masks,
-/// world files, overviews other than `.ovr` of a dataset, virtual formats).
-const SIDECARS: &[&str] = &[
-    ".aux.xml", ".aux", ".msk", ".vrt", ".tfw", ".tifw", ".wld", ".rrd", ".ige", ".xml", ".ovr.ovr",
-];
-
 /// Remove from the snapshot `copy` what a project file leaves behind, in one
 /// transaction with foreign keys enforced, so no row is left pointing at a
 /// removed one: datasets not ready, unfinished runs (this export itself, and
 /// analyses whose outputs are partial: imported, they would only read
-/// "interrupted") and, without `results`, run outputs.
+/// "interrupted") and, without `results`, run outputs: those of datasets and
+/// those kept with the run, its reports excepted.
 fn prune_snapshot(copy: &mut rusqlite::Connection, results: bool) -> rusqlite::Result<()> {
     copy.pragma_update(None, "foreign_keys", "ON")?;
     let tx = copy.transaction()?;
@@ -478,122 +409,23 @@ fn prune_snapshot(copy: &mut rusqlite::Connection, results: bool) -> rusqlite::R
     )?;
     if !results {
         tx.execute(
-            "DELETE FROM datasets WHERE file NOT LIKE ?1",
+            "DELETE FROM datasets WHERE id IN
+                 (SELECT dataset FROM files WHERE path NOT LIKE ?1)",
             [format!("{DATASETS_DIR}/%")],
         )?;
-    }
-    tx.commit()
-}
-
-/// The first row of `db` that points at a missing row, as `table → parent`:
-/// one row read, whatever the database holds.
-fn foreign_key_violation(db: &rusqlite::Connection) -> rusqlite::Result<Option<String>> {
-    use rusqlite::OptionalExtension;
-    db.query_row(
-        "SELECT \"table\", parent FROM pragma_foreign_key_check LIMIT 1",
-        [],
-        |r| {
-            let table: String = r.get(0)?;
-            let parent: String = r.get(1)?;
-            Ok(format!("{table} → {parent}"))
-        },
-    )
-    .optional()
-}
-
-/// A database from a file: exactly this engine's schema (checked first,
-/// reading nothing but it), then intact, with no row pointing at a missing
-/// one.
-fn check_database(path: &Path) -> Result<()> {
-    if !path.is_file() {
-        return Err(Error::invalid(format!("the project file has no {DB_FILE}")));
-    }
-    let db =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(Error::database(path))?;
-    db.pragma_update(None, "trusted_schema", "OFF")
-        .map_err(Error::database(path))?;
-    super::db::check_schema(&db, path)?;
-    let check: String = db
-        .query_row("PRAGMA quick_check", [], |r| r.get(0))
-        .map_err(Error::database(path))?;
-    if check != "ok" {
-        return Err(Error::invalid(format!("{DB_FILE} is damaged: {check}")));
-    }
-    // Files from earlier versions (schema 2 on: run inputs) may link a
-    // recorded run to a dataset a project file without results left out:
-    // that link means nothing here. Any other dangling row is refused.
-    let version: i64 = db
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(Error::database(path))?;
-    if version >= 2 {
-        db.execute(
-            "DELETE FROM run_inputs WHERE dataset NOT IN (SELECT id FROM datasets)
-                 AND run IN (SELECT id FROM runs)",
-            [],
-        )
-        .map_err(Error::database(path))?;
-    }
-    if let Some(row) = foreign_key_violation(&db).map_err(Error::database(path))? {
-        return Err(Error::invalid(format!(
-            "{DB_FILE} is inconsistent: a row points at a missing one ({row})"
-        )));
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::project::db::{VERSION, create_at_version};
-
-    const ROWS: &str = "INSERT INTO runs (id, analysis, tags, job, status, output_dir, started)
-         VALUES (1, 'travel-time', '[]', '{}', 'done', 'runs/1', 0);
-         INSERT INTO datasets (id, class, tags, tags_key, file, state, origin, run, created)
-         VALUES (1, 'rDem', '[]', '', 'datasets/1.tif', 'ready', '{}', NULL, 0);";
-
-    #[test]
-    fn databases_before_run_inputs_are_checked() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(DB_FILE);
-        create_at_version(&path, 1).execute_batch(ROWS).unwrap();
-        check_database(&path).expect("schema 1");
-    }
-
-    #[test]
-    fn dangling_rows_are_refused_but_left_out_inputs_dropped() {
-        let dir = tempfile::tempdir().unwrap();
-        let check = |name: &str, rows: &str| {
-            let path = dir.path().join(name);
-            let db = create_at_version(&path, VERSION as usize);
-            // Rows a damaged file could hold: written without enforcement.
-            db.pragma_update(None, "foreign_keys", "OFF").unwrap();
-            db.execute_batch(ROWS).unwrap();
-            db.execute_batch(rows).unwrap();
-            drop(db);
-            (check_database(&path), path)
-        };
-        // A recorded run that read a dataset left out of the file: the
-        // link goes.
-        let (result, path) = check("left-out.sqlite", "INSERT INTO run_inputs VALUES (1, 9);");
-        result.expect("left-out input dropped");
-        let links: i64 = rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM run_inputs", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(links, 0);
-        // A link with neither its run nor its dataset, a dataset of a missing
-        // run: refused.
-        for (name, rows) in [
-            ("no-run.sqlite", "INSERT INTO run_inputs VALUES (8, 9);"),
-            (
-                "dataset-run.sqlite",
-                "INSERT INTO datasets (id, class, tags, tags_key, file, state, origin, run, created)
-                 VALUES (2, 'rTravelTime', '[]', '', 'runs/7/t.tif', 'ready', '{}', 7, 0);",
-            ),
-        ] {
-            let err = check(name, rows).0.expect_err(name);
-            assert!(err.to_string().contains("is inconsistent"), "{err}");
+        let reports: Vec<String> = layout::REPORTS.iter().map(|r| format!("/{r}")).collect();
+        let mut stmt = tx.prepare("SELECT id, path FROM files WHERE run IS NOT NULL")?;
+        let outputs: Vec<i64> = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(_, path)| !reports.iter().any(|r| path.ends_with(r)))
+            .map(|(id, _)| id)
+            .collect();
+        drop(stmt);
+        for id in outputs {
+            tx.execute("DELETE FROM files WHERE id = ?1", [id])?;
         }
     }
+    tx.commit()
 }

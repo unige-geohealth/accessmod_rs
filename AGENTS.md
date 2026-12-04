@@ -46,8 +46,14 @@ Code style, Rust and TypeScript, is in [`STYLE.md`](STYLE.md).
 - **Projects prove they are valid**: `Project::validate` says whether a
   project is exactly what this engine writes (schema, records, every file
   accounted for, sizes, hashes, grid). Every test that writes a project
-  ends with `fixtures::assert_valid`; a new record, file or naming
-  pattern goes into the validator first, never around it.
+  ends with `fixtures::assert_valid`. A rule SQLite can enforce goes in the
+  schema (`project/db.rs`: `STRICT`, `CHECK`, `UNIQUE`, keys); where a file
+  lives and in which format, in `project/layout.rs`, which writers and
+  validator share; the validator (`project/validate.rs`) keeps only what
+  neither can hold (vocabulary, files on disk against the `files`
+  inventory). Every durable file is in the inventory; a new file or naming
+  pattern goes there first, never around it. One schema version: a
+  database of another is refused, never migrated (alpha).
 - **National scale**: a preview, a table or a legend never reads a whole
   grid or layer; overviews, statistics, tiles and paged queries do
   ([`docs/ui.md`](docs/ui.md), "Scale").
@@ -228,7 +234,7 @@ determinism, memory budget, cancellation and error messages included.
 | `run.json` (`Report`, `Execution`), fingerprints, warnings | `accessmod_io::report` |
 | `prepare` / `run` contract driven by the CLI and `accessmod serve`, progress (`Monitor`), registry of analyses (`for_each`) | `accessmod_io::analysis` |
 | Test inputs, oracle paths, running a job | `accessmod_io::fixtures` (feature `fixtures`), `accessmod-core/tests/common` |
-| Project: SQLite metadata, import on the project grid, datasets (classes, tags, summaries), saved jobs, runs registering their outputs, paths confined to the project; validation (`Project::validate`: every record and file accounted for) | `accessmod_io::project` |
+| Project: SQLite metadata, import on the project grid, datasets (classes, tags, summaries), saved jobs, runs registering their outputs and inputs (pinned: file, SHA-256), the file inventory and layout (`layout`), paths confined to the project; validation (`Project::validate`: every record and file accounted for) | `accessmod_io::project` |
 
 Rules:
 

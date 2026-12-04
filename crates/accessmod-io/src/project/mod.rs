@@ -26,6 +26,7 @@
 mod archives;
 mod db;
 mod import;
+mod layout;
 mod package;
 mod runs;
 mod validate;
@@ -331,10 +332,6 @@ pub(crate) fn latin_to_ascii(text: &str) -> String {
     out
 }
 
-/// Seconds since the Unix epoch.
-/// Metadata key of the project instance ([`Project::instance`]).
-const INSTANCE: &str = "instance";
-
 /// A new instance: time, process and a counter.
 pub(crate) fn fresh_instance() -> String {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -484,12 +481,19 @@ impl Project {
             db_path,
             db,
         };
-        project.set_meta("name", name)?;
-        project.set_meta("description", description)?;
-        project.set_meta("created", &now().to_string())?;
-        project.set_meta(INSTANCE, &fresh_instance())?;
+        project
+            .db
+            .execute(
+                "INSERT INTO project (id, name, description, created, instance)
+                 VALUES (1, ?1, ?2, ?3, ?4)",
+                params![name, description, now(), fresh_instance()],
+            )
+            .map_err(project.db_error())?;
         let record = project.import_dem(dem, settings, cancelled)?;
-        project.set_meta("dem", &record.id.to_string())?;
+        project
+            .db
+            .execute("UPDATE project SET dem = ?1", [record.id])
+            .map_err(project.db_error())?;
         Ok(project)
     }
 
@@ -547,12 +551,30 @@ impl Project {
         Error::database(&self.db_path)
     }
 
-    pub(crate) fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+    /// Mark the project as the demo.
+    pub(crate) fn mark_demo(&self) -> Result<()> {
+        self.db
+            .execute("UPDATE project SET demo = 1", [])
+            .map_err(self.db_error())?;
+        Ok(())
+    }
+
+    /// Record the manifest of the Project Creator that made the project
+    /// (JSON text).
+    pub(crate) fn set_creator(&self, manifest: &str) -> Result<()> {
+        self.db
+            .execute("UPDATE project SET creator = ?1", [manifest])
+            .map_err(self.db_error())?;
+        Ok(())
+    }
+
+    /// Make this copy another project than the one it was copied from (a
+    /// restored project file): a fresh instance, not the demo.
+    fn renew(&self) -> Result<()> {
         self.db
             .execute(
-                "INSERT INTO meta (key, value) VALUES (?1, ?2)
-                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                params![key, value],
+                "UPDATE project SET instance = ?1, demo = 0",
+                [fresh_instance()],
             )
             .map_err(self.db_error())?;
         Ok(())
@@ -560,39 +582,41 @@ impl Project {
 
     /// This copy of the project: fresh at creation and at a restore (a
     /// project file keeps its creation time), so a project made again at
-    /// the same path is another. Set now for a project made before.
+    /// the same path is another.
     pub fn instance(&self) -> Result<String> {
-        match self.meta(INSTANCE) {
-            Ok(instance) => Ok(instance),
-            Err(_) => {
-                let instance = fresh_instance();
-                self.set_meta(INSTANCE, &instance)?;
-                Ok(instance)
-            }
-        }
+        self.db
+            .query_row("SELECT instance FROM project", [], |r| r.get(0))
+            .map_err(self.db_error())
     }
 
-    fn meta(&self, key: &str) -> Result<String> {
+    /// The DEM, which defines the grid.
+    fn dem_id(&self) -> Result<Id> {
         self.db
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .query_row("SELECT dem FROM project", [], |r| r.get::<_, Option<Id>>(0))
             .optional()
             .map_err(self.db_error())?
-            .ok_or_else(|| Error::invalid(format!("project metadata has no {key:?}")))
+            .flatten()
+            .ok_or_else(|| Error::invalid("the project has no DEM"))
     }
 
     /// Name, grid and DEM.
     pub fn info(&self) -> Result<ProjectInfo> {
-        let dem: Id = self
-            .meta("dem")?
-            .parse()
-            .map_err(|_| Error::invalid("project metadata: invalid dem"))?;
+        let (name, description, created, demo): (String, String, i64, bool) = self
+            .db
+            .query_row(
+                "SELECT name, description, created, demo FROM project",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .map_err(self.db_error())?;
+        let dem = self.dem_id()?;
         let grid = self.grid()?;
         Ok(ProjectInfo {
-            name: self.meta("name")?,
-            description: self.meta("description")?,
-            created: self.meta("created")?.parse().unwrap_or(0),
+            name,
+            description,
+            created,
             dem,
-            demo: self.meta("demo").is_ok_and(|v| v == "1"),
+            demo,
             grid: GridInfo {
                 cols: grid.cols,
                 rows: grid.rows,
@@ -608,17 +632,18 @@ impl Project {
         if name.is_empty() {
             return Err(Error::invalid("a project needs a name"));
         }
-        self.set_meta("name", name)?;
-        self.set_meta("description", description)
+        self.db
+            .execute(
+                "UPDATE project SET name = ?1, description = ?2",
+                params![name, description],
+            )
+            .map_err(self.db_error())?;
+        Ok(())
     }
 
     /// The grid of the project: the DEM's.
     pub fn grid(&self) -> Result<GridSpec> {
-        let dem: Id = self
-            .meta("dem")?
-            .parse()
-            .map_err(|_| Error::invalid("project metadata: invalid dem"))?;
-        let record = self.dataset(dem)?;
+        let record = self.dataset(self.dem_id()?)?;
         Ok(GridSpec::open_dem(&self.root.join(&record.file))?.1)
     }
 
@@ -676,21 +701,22 @@ impl Project {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT id, file, state FROM datasets WHERE state IN ('importing', 'deleting')",
+                "SELECT d.id, coalesce(f.path, '') FROM datasets d
+                 LEFT JOIN files f ON f.dataset = d.id WHERE d.state IN ('importing', 'deleting')",
             )
             .map_err(self.db_error())?;
-        let stale: Vec<(Id, String, String)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let stale: Vec<(Id, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(self.db_error())?
             .collect::<rusqlite::Result<_>>()
             .map_err(self.db_error())?;
         drop(stmt);
-        for (id, file, state) in stale {
-            // A run output being registered keeps its file (it belongs to
-            // the run); a plain import or a deletion removes it.
-            if state == "deleting" || file.starts_with(DATASETS_DIR) {
-                self.remove_files(&file)?;
+        for (id, file) in stale {
+            // An import or a deletion: its file goes (run outputs are
+            // registered ready, at once).
+            if !file.is_empty() {
                 self.remove_files(&format!("{file}{DELETING}"))?;
+                self.remove_files(&file)?;
             }
             self.db
                 .execute("DELETE FROM datasets WHERE id = ?1", [id])
@@ -712,6 +738,26 @@ impl Project {
                         let _ = std::fs::remove_file(entry.path());
                     }
                 }
+            }
+        }
+        // Outputs of analyses that did not end done (killed, or whose
+        // outputs could not be registered): nothing records them.
+        let unfinished: Vec<String> = {
+            let mut stmt = self
+                .db
+                .prepare(
+                    "SELECT output_dir FROM runs WHERE kind = 'analysis' AND output_dir != ''
+                     AND status NOT IN ('done', 'queued', 'running')",
+                )
+                .map_err(self.db_error())?;
+            stmt.query_map([], |r| r.get(0))
+                .map_err(self.db_error())?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(self.db_error())?
+        };
+        for dir in unfinished {
+            if self.owns_dir(Path::new(&dir)) {
+                let _ = std::fs::remove_dir_all(self.root.join(&dir));
             }
         }
         // Outputs of runs killed before they were moved in place.
@@ -802,9 +848,9 @@ impl Project {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT id, class, tags, file, origin, sha256, bytes, preview, created
-                 FROM datasets WHERE state = 'ready' AND (?1 IS NULL OR class = ?1)
-                 ORDER BY id",
+                "SELECT d.id, d.class, d.tags, f.path, d.origin, f.sha256, f.bytes, d.preview,
+                 d.created FROM datasets d JOIN files f ON f.dataset = d.id
+                 WHERE d.state = 'ready' AND (?1 IS NULL OR d.class = ?1) ORDER BY d.id",
             )
             .map_err(self.db_error())?;
         let rows = stmt
@@ -819,8 +865,9 @@ impl Project {
     pub fn dataset(&self, id: Id) -> Result<DatasetRecord> {
         self.db
             .query_row(
-                "SELECT id, class, tags, file, origin, sha256, bytes, preview, created
-                 FROM datasets WHERE state = 'ready' AND id = ?1",
+                "SELECT d.id, d.class, d.tags, f.path, d.origin, f.sha256, f.bytes, d.preview,
+                 d.created FROM datasets d JOIN files f ON f.dataset = d.id
+                 WHERE d.state = 'ready' AND d.id = ?1",
                 [id],
                 dataset_row,
             )
@@ -845,7 +892,7 @@ impl Project {
 
     /// Remove dataset `id` and its files. The DEM cannot be removed.
     pub fn remove_dataset(&self, id: Id) -> Result<()> {
-        if self.meta("dem")? == id.to_string() {
+        if self.dem_id()? == id {
             return Err(Error::invalid(
                 "the DEM defines the project grid and cannot be removed",
             ));
@@ -911,7 +958,8 @@ impl Project {
         Ok(())
     }
 
-    /// Remove a dataset file and its side files (overviews).
+    /// Remove a file and its side files (overviews); a run directory it
+    /// leaves empty (outputs kept after their run) goes too.
     fn remove_files(&self, file: &str) -> Result<()> {
         if file.is_empty() {
             return Ok(());
@@ -923,6 +971,14 @@ impl Project {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(Error::file(&path)(e)),
             }
+        }
+        if let Some(dir) = Path::new(file).parent()
+            && dir.starts_with(RUNS_DIR)
+            && dir != Path::new(RUNS_DIR)
+            && self.owns_dir(dir)
+        {
+            // Only when empty: never a directory with a file left.
+            let _ = std::fs::remove_dir(self.root.join(dir));
         }
         Ok(())
     }
@@ -988,7 +1044,7 @@ impl Project {
         let Some((id, state)) = taken else {
             return Ok(None);
         };
-        if state != "ready" || self.meta("dem")? == id.to_string() {
+        if state != "ready" || self.dem_id()? == id {
             return Err(Error::invalid(format!(
                 "dataset {id}, a {} tagged {}, cannot be replaced now",
                 class.label(),
@@ -1021,32 +1077,26 @@ impl Project {
             .map_err(self.db_error())
     }
 
-    /// Reserve a dataset row (state `importing`) and its file name.
+    /// Reserve a dataset row (state `importing`) and its file, together.
     fn reserve(&self, class: DataClass, tags: &[String], origin: &Origin) -> Result<(Id, String)> {
         let tags = self.free_tags(class, tags, None)?;
-        self.db
-            .execute(
-                "INSERT INTO datasets (class, tags, tags_key, file, state, origin, created)
-                 VALUES (?1, ?2, ?3, '', 'importing', ?4, ?5)",
-                params![
-                    class.code(),
-                    json(&tags)?,
-                    tags.join("_"),
-                    json(origin)?,
-                    now()
-                ],
-            )
-            .map_err(self.db_error())?;
-        let id = self.db.last_insert_rowid();
-        let extension = validate::extension(class.kind());
-        let file = format!("{DATASETS_DIR}/{id}.{extension}");
-        self.db
-            .execute(
-                "UPDATE datasets SET file = ?1 WHERE id = ?2",
+        let (key, tags, origin) = (tags.join("_"), json(&tags)?, json(origin)?);
+        (|| {
+            let tx = self.db.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO datasets (class, tags, tags_key, state, origin, created)
+                 VALUES (?1, ?2, ?3, 'importing', ?4, ?5)",
+                params![class.code(), tags, key, origin, now()],
+            )?;
+            let id = tx.last_insert_rowid();
+            let file = layout::dataset_file(id, class.kind());
+            tx.execute(
+                "INSERT INTO files (path, dataset) VALUES (?1, ?2)",
                 params![file, id],
-            )
-            .map_err(self.db_error())?;
-        Ok((id, file))
+            )?;
+            tx.commit().map(|()| Ok((id, file)))
+        })()
+        .map_err(self.db_error())?
     }
 
     /// Mark a reserved dataset ready, with its file `file` (relative).
@@ -1061,20 +1111,23 @@ impl Project {
         let fingerprint = crate::report::fingerprints(&[("dataset", &path)], cancelled)?
             .pop()
             .ok_or_else(|| Error::invalid("no fingerprint"))?;
-        let changed = self
-            .db
-            .execute(
-                "UPDATE datasets SET state = 'ready', file = ?1, sha256 = ?2, bytes = ?3,
-                 preview = ?4 WHERE id = ?5 AND state = 'importing'",
-                params![
-                    file,
-                    fingerprint.sha256,
-                    fingerprint.bytes as i64,
-                    json(summary)?,
-                    id
-                ],
-            )
-            .map_err(self.db_error())?;
+        let summary = json(summary)?;
+        let changed = (|| {
+            let tx = self.db.unchecked_transaction()?;
+            let changed = tx.execute(
+                "UPDATE datasets SET state = 'ready', preview = ?1
+                 WHERE id = ?2 AND state = 'importing'",
+                params![summary, id],
+            )?;
+            if changed == 1 {
+                tx.execute(
+                    "UPDATE files SET bytes = ?1, sha256 = ?2 WHERE dataset = ?3",
+                    params![fingerprint.bytes as i64, fingerprint.sha256, id],
+                )?;
+            }
+            tx.commit().map(|()| changed)
+        })()
+        .map_err(self.db_error())?;
         if changed != 1 {
             return Err(Error::invalid(format!(
                 "dataset {id} was removed while it was being imported"
@@ -1196,20 +1249,23 @@ fn decode<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T> {
         .map_err(|e| Error::invalid(format!("project database: invalid {what} ({e})")))
 }
 
-/// Raw dataset row.
-struct DatasetRow {
-    id: Id,
+/// Raw dataset row, with its file.
+#[derive(Clone)]
+pub(super) struct DatasetRow {
+    pub(super) id: Id,
     class: String,
     tags: String,
-    file: String,
+    pub(super) file: String,
     origin: String,
-    sha256: Option<String>,
-    bytes: Option<i64>,
+    pub(super) sha256: Option<String>,
+    pub(super) bytes: Option<i64>,
     preview: Option<String>,
     created: i64,
 }
 
-fn dataset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DatasetRow> {
+/// A [`DatasetRow`] from columns id, class, tags, file, origin, sha256,
+/// bytes, preview, created.
+pub(super) fn dataset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DatasetRow> {
     Ok(DatasetRow {
         id: r.get(0)?,
         class: r.get(1)?,
@@ -1224,7 +1280,8 @@ fn dataset_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DatasetRow> {
 }
 
 impl DatasetRow {
-    fn decode(self) -> Result<DatasetRecord> {
+    /// The record, as every reader decodes it.
+    pub(super) fn decode(self) -> Result<DatasetRecord> {
         Ok(DatasetRecord {
             id: self.id,
             class: DataClass::from_code(&self.class).ok_or_else(|| {

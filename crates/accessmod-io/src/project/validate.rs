@@ -1,32 +1,37 @@
 //! Project validation: whether a project is exactly what this engine
 //! writes, and if not, which dataset, run, saved job or file is wrong.
 //!
-//! [`Level::Quick`] reads the database only: its schema, its integrity,
-//! its links and the project metadata. [`Level::Full`] reads everything:
-//! every record decoded and consistent with its origin, every file of the
-//! project accounted for (a file nothing records is a finding), every
-//! dataset file of the size and SHA-256 recorded, every raster on the
-//! project grid.
+//! The schema ([`super::db`]) holds every rule SQLite can enforce: types,
+//! states, JSON columns, one DEM, one file per path, the paths of the
+//! layout. This module checks only what it cannot: the vocabulary (classes,
+//! analyses, tags), the records against each other where a constraint
+//! cannot reach, and the files on disk against the inventory (`files`).
+//! Keep it so: a rule within the database belongs in the schema.
 //!
-//! Work in progress is not a finding: datasets being imported or deleted,
-//! queued and running runs and their directories, staging directories.
-//! Checks on files run after the records are read; a file found then that
-//! no record names is looked up again before it is reported, so an import
-//! or a run that starts meanwhile is not reported either.
+//! [`Level::Quick`] reads the database only: schema, integrity, links, the
+//! project row. [`Level::Full`] reads everything: every record decoded as
+//! the readers decode it, every file of the inventory there, of its size
+//! and SHA-256, in the format of its class, on the project grid, and no
+//! file the inventory does not account for.
+//!
+//! The records are read in one snapshot. In a project in use, work in
+//! progress is not a finding (datasets being imported or deleted, queued
+//! and running runs and their directories, staging directories), and what
+//! changed since the snapshot is looked up again before it is reported;
+//! [`Project::validate_idle`] is for a project nobody uses, and reports
+//! work in progress as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use rusqlite::OptionalExtension;
-use rusqlite::types::ValueRef;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ARCHIVES_DIR, CACHE_DIR, DATASETS_DIR, DB_FILE, DELETING, Id, LOCK_FILE, Origin, Project,
-    RUNS_DIR, RunError, Summary, normalize_tags,
+    ARCHIVES_DIR, CACHE_DIR, DATASETS_DIR, DB_FILE, DELETING, DatasetRow, Id, LOCK_FILE, Origin,
+    Project, RUNS_DIR, Summary, layout, normalize_tags,
 };
-use crate::analysis::{Monitor, outputs_of, parses_as_job};
+use crate::analysis::{Monitor, outputs_of};
 use crate::class::{DataClass, Kind};
 use crate::error::{Error, Result};
 use crate::grid::GridSpec;
@@ -35,17 +40,11 @@ use crate::output::Staging;
 /// Findings kept at most; the rest are counted as truncated.
 const MOST_FINDINGS: usize = 1000;
 
-/// Files every run directory holds besides its outputs.
-const RUN_FILES: &[&str] = &["job.resolved.json", "run.json"];
-
-/// Extension of overviews.
-const OVERVIEW: &str = ".ovr";
-
 /// How much is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
-    /// The database: schema, integrity, links, metadata.
+    /// The database: schema, integrity, links, the project row.
     Quick,
     /// The database, every record, and every file read.
     Full,
@@ -96,6 +95,7 @@ impl Validation {
 }
 
 /// Findings being collected.
+#[derive(Default)]
 struct Findings {
     list: Vec<Finding>,
     more: usize,
@@ -112,202 +112,134 @@ impl Findings {
             self.more += 1;
         }
     }
+
+    fn extend(&mut self, other: Findings) {
+        for f in other.list {
+            self.add(f.subject, f.problem);
+        }
+        self.more += other.more;
+    }
 }
 
-/// A dataset row as stored.
-struct DatasetRow {
-    id: Id,
-    class: String,
-    tags: String,
-    tags_key: String,
-    file: String,
+/// A dataset as stored, with its file.
+struct DatasetEntry {
+    row: DatasetRow,
     state: String,
-    origin: String,
+    tags_key: String,
     run: Option<Id>,
-    sha256: Option<String>,
-    bytes: Option<i64>,
-    preview: Option<String>,
-    /// Columns holding a value of another type than this engine writes.
-    wrong: Vec<String>,
 }
 
-/// A run row as stored.
-struct RunRow {
-    id: Id,
+/// A run as stored.
+struct RunEntry {
+    kind: String,
     analysis: String,
-    tags: String,
-    job: String,
     status: String,
     output_dir: String,
-    outcome: Option<String>,
-    error: Option<String>,
-    result: Option<String>,
-    kind: String,
-    /// Columns holding a value of another type than this engine writes.
-    wrong: Vec<String>,
 }
 
-/// The columns of a row read as this engine writes them: SQLite stores any
-/// type in any column, and a value of another type is noted rather than an
-/// error that would stop the check.
-struct Columns<'r, 's> {
-    row: &'r rusqlite::Row<'s>,
-    wrong: Vec<String>,
-}
-
-impl<'r, 's> Columns<'r, 's> {
-    fn new(row: &'r rusqlite::Row<'s>) -> Self {
-        Self {
-            row,
-            wrong: Vec::new(),
-        }
-    }
-
-    fn note(&mut self, i: usize) {
-        let name = self.row.as_ref().column_name(i).unwrap_or("?");
-        self.wrong.push(name.to_owned());
-    }
-
-    /// Text (UTF-8, decoded without trusting the file) or NULL.
-    fn text_or_null(&mut self, i: usize) -> rusqlite::Result<Option<String>> {
-        Ok(match self.row.get_ref(i)? {
-            ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
-                Ok(text) => Some(text.to_owned()),
-                Err(_) => {
-                    self.note(i);
-                    None
-                }
-            },
-            ValueRef::Null => None,
-            _ => {
-                self.note(i);
-                None
-            }
-        })
-    }
-
-    fn text(&mut self, i: usize) -> rusqlite::Result<String> {
-        if matches!(self.row.get_ref(i)?, ValueRef::Null) {
-            self.note(i);
-        }
-        Ok(self.text_or_null(i)?.unwrap_or_default())
-    }
-
-    fn integer_or_null(&mut self, i: usize) -> rusqlite::Result<Option<i64>> {
-        Ok(match self.row.get_ref(i)? {
-            ValueRef::Integer(n) => Some(n),
-            ValueRef::Null => None,
-            _ => {
-                self.note(i);
-                None
-            }
-        })
-    }
-
-    fn integer(&mut self, i: usize) -> rusqlite::Result<i64> {
-        if matches!(self.row.get_ref(i)?, ValueRef::Null) {
-            self.note(i);
-        }
-        Ok(self.integer_or_null(i)?.unwrap_or_default())
+impl RunEntry {
+    fn busy(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "running")
     }
 }
 
-/// Analysis and status of each recorded run.
-type Runs = BTreeMap<Id, (String, String)>;
+/// A file of the inventory.
+struct FileEntry {
+    path: String,
+    run: Option<Id>,
+    bytes: Option<i64>,
+    sha256: Option<String>,
+}
 
-/// What every dataset is checked against.
+/// The records, read in one snapshot.
+struct Snapshot {
+    datasets: Vec<DatasetEntry>,
+    runs: BTreeMap<Id, RunEntry>,
+    files: Vec<FileEntry>,
+    /// Runs with each of their reports in the inventory.
+    reported: BTreeSet<Id>,
+    /// Inputs recorded with another file than their dataset's now.
+    moved_inputs: Vec<(Id, Id)>,
+    jobs: Vec<(Id, String)>,
+}
+
+/// What the checks share.
 struct Context<'a> {
-    /// Analysis and status of each recorded run.
-    runs: &'a Runs,
-    /// The project's DEM.
-    dem: Option<Id>,
-    /// Its grid.
+    snapshot: &'a Snapshot,
     grid: Option<&'a GridSpec>,
-    /// Whether files are hashed.
     hash: bool,
-}
-
-/// What a run directory may hold.
-enum RunDir {
-    /// A run at work (queued, running): anything.
-    Busy,
-    /// A finished run of an analysis (named): its declared outputs and
-    /// reports.
-    Finished(String),
+    idle: bool,
 }
 
 impl Project {
     /// Check the project at `level`. Problems are findings; an error means
-    /// the check itself could not run (cancelled, unreadable database).
+    /// the check itself could not run (I/O, cancellation). Work in progress
+    /// is not a finding: the project may be in use.
     pub fn validate(&self, level: Level, monitor: Monitor<'_>) -> Result<Validation> {
-        self.validate_with(level, true, monitor)
+        self.validate_with(level, true, false, monitor)
+    }
+
+    /// [`Project::validate`] of a project nobody uses (tests, a project
+    /// file being imported): work in progress is a finding too.
+    pub fn validate_idle(&self, level: Level, monitor: Monitor<'_>) -> Result<Validation> {
+        self.validate_with(level, true, true, monitor)
     }
 
     /// [`Project::validate`]; at [`Level::Full`], `hash`: with the SHA-256
-    /// of every dataset file (sizes are always compared). Without, for a
-    /// project whose files were just hashed (an imported project file).
+    /// of every file (sizes are always compared). Without, for a project
+    /// whose files were just hashed (an imported project file).
     pub(super) fn validate_with(
         &self,
         level: Level,
         hash: bool,
+        idle: bool,
         monitor: Monitor<'_>,
     ) -> Result<Validation> {
-        let mut findings = Findings {
-            list: Vec::new(),
-            more: 0,
-        };
+        let mut findings = Findings::default();
         monitor.stage("database");
-        // With another schema, records cannot be read as this engine's.
+        // Damaged, or of another schema: records cannot be read as this
+        // engine's.
         if self.check_store(level, &mut findings)? {
-            let dem = self.check_metadata(&mut findings);
+            let dem = self.check_project_row(&mut findings)?;
             if level == Level::Full {
                 monitor.stage("records");
-                let grid = dem.as_ref().and_then(|d| self.dem_grid(d, &mut findings));
-                let datasets = self.dataset_rows()?;
-                let (runs, dirs) = self.check_runs(&mut findings)?;
-                // One file, one dataset, whatever its state: removing one
-                // (or recovering a deletion) would delete the other's.
-                // Names compared whatever their case: one file on a
-                // case-insensitive volume.
-                let mut owners: BTreeMap<String, Id> = BTreeMap::new();
-                for row in datasets.iter().filter(|r| !r.file.is_empty()) {
-                    if let Some(other) = owners.insert(row.file.to_lowercase(), row.id) {
-                        findings.add(
-                            format!("dataset {}", row.id),
-                            format!("its file {} is also dataset {other}'s", row.file),
-                        );
-                    }
-                }
+                let snapshot = self.snapshot()?;
+                let grid = dem.and_then(|d| self.dem_grid(d, &mut findings));
                 let context = Context {
-                    runs: &runs,
-                    dem: dem.as_ref().map(|d| d.id),
+                    snapshot: &snapshot,
                     grid: grid.as_ref(),
                     hash,
+                    idle,
                 };
-                for row in &datasets {
+                for entry in &snapshot.datasets {
                     if monitor.is_cancelled() {
                         return Err(Error::Cancelled);
                     }
-                    if !row.wrong.is_empty() {
-                        findings.add(format!("dataset {}", row.id), wrong_types(&row.wrong));
-                        continue;
-                    }
-                    let mut found = Findings {
-                        list: Vec::new(),
-                        more: 0,
-                    };
-                    self.check_dataset(row, &context, monitor, &mut found)?;
-                    // A dataset replaced or removed meanwhile is not wrong.
-                    if !found.list.is_empty() && self.unchanged(row)? {
-                        for f in found.list {
-                            findings.add(f.subject, f.problem);
-                        }
-                        findings.more += found.more;
+                    let mut found = Findings::default();
+                    self.check_dataset(entry, &context, monitor, &mut found)?;
+                    // In use, a dataset replaced or removed meanwhile is
+                    // not wrong.
+                    if !found.list.is_empty() && (idle || self.unchanged(entry)?) {
+                        findings.extend(found);
                     }
                 }
-                self.check_jobs(&mut findings)?;
+                self.check_runs(&context, monitor, &mut findings)?;
+                for (id, analysis) in &snapshot.jobs {
+                    if outputs_of(analysis).is_none() {
+                        findings.add(
+                            format!("saved job {id}"),
+                            format!("no analysis named {analysis:?}"),
+                        );
+                    }
+                }
+                for (run, dataset) in &snapshot.moved_inputs {
+                    findings.add(
+                        format!("run {run}"),
+                        format!("it read dataset {dataset} as another file than its own"),
+                    );
+                }
                 monitor.stage("files");
-                self.check_tree(&datasets, &dirs, &mut findings)?;
+                self.check_tree(&context, &mut findings)?;
             }
         }
         // Messages name files relative to the project, never where it is.
@@ -327,41 +259,21 @@ impl Project {
         })
     }
 
-    /// Whether dataset `row` is still ready with the same file and
-    /// fingerprint.
-    fn unchanged(&self, row: &DatasetRow) -> Result<bool> {
-        self.db
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM datasets WHERE id = ?1 AND state = 'ready'
-                 AND file = ?2 AND sha256 IS ?3 AND bytes IS ?4)",
-                rusqlite::params![row.id, row.file, row.sha256, row.bytes],
-                |r| r.get(0),
-            )
-            .map_err(self.db_error())
-    }
-
-    /// Schema, integrity and links of the database; whether the schema is
-    /// this engine's.
+    /// Schema, integrity and links of the database; whether its rows can be
+    /// read as this engine's (its schema, nothing damaged).
     fn check_store(&self, level: Level, findings: &mut Findings) -> Result<bool> {
         let schema = super::db::check_schema(&self.db, Path::new(DB_FILE));
         if let Err(e) = &schema {
             findings.add("database", problem(e));
         }
+        // Integrity covers what the schema declares: types, checks, NOT NULL.
         let pragma = match level {
             Level::Quick => "quick_check",
             Level::Full => "integrity_check",
         };
-        let mut stmt = self
-            .db
-            .prepare(&format!("PRAGMA {pragma}"))
-            .map_err(self.db_error())?;
-        let lines: Vec<String> = stmt
-            .query_map([], |r| r.get(0))
-            .map_err(self.db_error())?
-            .take(MOST_FINDINGS)
-            .collect::<rusqlite::Result<_>>()
-            .map_err(self.db_error())?;
-        for line in lines.into_iter().filter(|l| l != "ok") {
+        let damaged = self.lines(&format!("PRAGMA {pragma}"))?;
+        let intact = damaged.iter().all(|l| l == "ok");
+        for line in damaged.into_iter().filter(|l| l != "ok") {
             findings.add("database", format!("damaged: {line}"));
         }
         let mut stmt = self
@@ -381,358 +293,315 @@ impl Project {
                 format!("row{row} of {table} points at a missing {parent}"),
             );
         }
-        Ok(schema.is_ok())
+        Ok(schema.is_ok() && intact)
     }
 
-    /// Name, creation time, instance and DEM; the DEM record.
-    fn check_metadata(&self, findings: &mut Findings) -> Option<super::DatasetRecord> {
-        match self.meta("name") {
-            Ok(name) if name.trim().is_empty() => findings.add("metadata", "the name is empty"),
-            Ok(_) => {}
-            Err(e) => findings.add("metadata", problem(&e)),
-        }
-        for key in ["description", super::INSTANCE] {
-            if let Err(e) = self.meta(key) {
-                findings.add("metadata", problem(&e));
+    /// The first lines a one-column statement returns, as text.
+    fn lines(&self, sql: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare(sql).map_err(self.db_error())?;
+        stmt.query_map([], |r| r.get(0))
+            .map_err(self.db_error())?
+            .take(MOST_FINDINGS)
+            .collect::<rusqlite::Result<_>>()
+            .map_err(self.db_error())
+    }
+
+    /// The project row and its DEM: a ready DEM dataset.
+    fn check_project_row(&self, findings: &mut Findings) -> Result<Option<Id>> {
+        let row: Option<Option<Id>> = self
+            .db
+            .query_row("SELECT dem FROM project", [], |r| r.get(0))
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+            .map_err(self.db_error())?;
+        let Some(dem) = row else {
+            findings.add("metadata", "no project row");
+            return Ok(None);
+        };
+        let Some(dem) = dem else {
+            findings.add("metadata", "no DEM");
+            return Ok(None);
+        };
+        let found: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT class, state FROM datasets WHERE id = ?1",
+                [dem],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+            .map_err(self.db_error())?;
+        match found {
+            Some((class, state)) if class == DataClass::Dem.code() && state == "ready" => {
+                Ok(Some(dem))
+            }
+            Some((class, _)) if class != DataClass::Dem.code() => {
+                findings.add("metadata", format!("the DEM, dataset {dem}, is a {class}"));
+                Ok(None)
+            }
+            _ => {
+                findings.add("metadata", format!("the DEM, dataset {dem}, is not ready"));
+                Ok(None)
             }
         }
-        if let Err(e) = self.meta("created").and_then(|c| {
-            c.parse::<i64>()
-                .map_err(|_| Error::invalid(format!("the creation time {c:?} is not a time")))
-        }) {
-            findings.add("metadata", problem(&e));
-        }
-        let dem = self.meta("dem").and_then(|d| {
-            d.parse::<Id>()
-                .ok()
-                .filter(|id| id.to_string() == d)
-                .ok_or_else(|| Error::invalid(format!("the DEM {d:?} is not a dataset")))
-        });
-        match dem.and_then(|id| self.dataset(id)) {
-            Ok(record) if record.class != DataClass::Dem => findings.add(
-                "metadata",
-                format!(
-                    "the DEM, dataset {}, is a {}",
-                    record.id,
-                    record.class.label()
-                ),
-            ),
-            Ok(record) => return Some(record),
-            Err(e) => findings.add("metadata", problem(&e)),
-        }
-        None
     }
 
-    /// The grid the DEM `record` defines; its file is opened only once
-    /// confined to the project and reading nothing but itself.
-    fn dem_grid(&self, record: &super::DatasetRecord, findings: &mut Findings) -> Option<GridSpec> {
+    /// The records, read in one transaction: one state of the project.
+    fn snapshot(&self) -> Result<Snapshot> {
+        let tx = self.db.unchecked_transaction().map_err(self.db_error())?;
+        let datasets = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT d.id, d.class, d.tags, coalesce(f.path, ''), d.origin, f.sha256,
+                     f.bytes, d.preview, d.created, d.state, d.tags_key, d.run
+                     FROM datasets d LEFT JOIN files f ON f.dataset = d.id ORDER BY d.id",
+                )
+                .map_err(self.db_error())?;
+            stmt.query_map([], |r| {
+                Ok(DatasetEntry {
+                    row: super::dataset_row(r)?,
+                    state: r.get(9)?,
+                    tags_key: r.get(10)?,
+                    run: r.get(11)?,
+                })
+            })
+            .map_err(self.db_error())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(self.db_error())?
+        };
+        let runs = {
+            let mut stmt = tx
+                .prepare("SELECT id, kind, analysis, status, output_dir FROM runs ORDER BY id")
+                .map_err(self.db_error())?;
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    RunEntry {
+                        kind: r.get(1)?,
+                        analysis: r.get(2)?,
+                        status: r.get(3)?,
+                        output_dir: r.get(4)?,
+                    },
+                ))
+            })
+            .map_err(self.db_error())?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()
+            .map_err(self.db_error())?
+        };
+        let files = {
+            let mut stmt = tx
+                .prepare("SELECT path, run, bytes, sha256 FROM files ORDER BY id")
+                .map_err(self.db_error())?;
+            stmt.query_map([], |r| {
+                Ok(FileEntry {
+                    path: r.get(0)?,
+                    run: r.get(1)?,
+                    bytes: r.get(2)?,
+                    sha256: r.get(3)?,
+                })
+            })
+            .map_err(self.db_error())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(self.db_error())?
+        };
+        let reported = runs
+            .keys()
+            .copied()
+            .filter(|id| {
+                layout::REPORTS.iter().all(|name| {
+                    let path = layout::run_file(*id, name);
+                    files.iter().any(|f| f.run == Some(*id) && f.path == path)
+                })
+            })
+            .collect();
+        let moved_inputs = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT i.run, i.dataset FROM run_inputs i
+                     JOIN files f ON f.dataset = i.dataset
+                     WHERE f.sha256 IS NOT NULL
+                     AND (f.sha256 != i.sha256 OR f.bytes != i.bytes OR f.path != i.path)
+                     ORDER BY i.run, i.dataset",
+                )
+                .map_err(self.db_error())?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(self.db_error())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(self.db_error())?
+        };
+        let jobs = {
+            let mut stmt = tx
+                .prepare("SELECT id, analysis FROM jobs ORDER BY id")
+                .map_err(self.db_error())?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(self.db_error())?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(self.db_error())?
+        };
+        drop(tx);
+        Ok(Snapshot {
+            datasets,
+            runs,
+            files,
+            reported,
+            moved_inputs,
+            jobs,
+        })
+    }
+
+    /// Whether dataset `entry` is still ready with the same file and
+    /// fingerprint.
+    fn unchanged(&self, entry: &DatasetEntry) -> Result<bool> {
+        let row = &entry.row;
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM datasets d LEFT JOIN files f ON f.dataset = d.id
+                 WHERE d.id = ?1 AND d.state = 'ready' AND coalesce(f.path, '') = ?2
+                 AND f.sha256 IS ?3)",
+                rusqlite::params![row.id, row.file, row.sha256],
+                |r| r.get(0),
+            )
+            .map_err(self.db_error())
+    }
+
+    /// The grid the DEM `id` defines; its file is opened only once confined
+    /// to the project and reading nothing but itself (its own checks report
+    /// it otherwise).
+    fn dem_grid(&self, id: Id, findings: &mut Findings) -> Option<GridSpec> {
+        let record = self.dataset(id).ok()?;
         let path = self.resolve_existing(Path::new(&record.file)).ok()?;
-        // Its own check reports a file that reads others.
         super::check_self_contained(&path).ok()?;
         match GridSpec::open_dem(&path) {
             Ok((_, grid)) => Some(grid),
             Err(e) => {
                 findings.add(
                     "metadata",
-                    format!("the DEM, dataset {}, defines no grid: {e}", record.id),
+                    format!("the DEM, dataset {id}, defines no grid: {e}"),
                 );
                 None
             }
         }
     }
 
-    fn dataset_rows(&self) -> Result<Vec<DatasetRow>> {
-        let mut stmt = self
-            .db
-            .prepare(
-                "SELECT id, class, tags, tags_key, file, state, origin, run, sha256, bytes, preview,
-                 created
-                 FROM datasets ORDER BY id",
-            )
-            .map_err(self.db_error())?;
-        stmt.query_map([], |r| {
-            let mut c = Columns::new(r);
-            Ok(DatasetRow {
-                id: r.get(0)?,
-                class: c.text(1)?,
-                tags: c.text(2)?,
-                tags_key: c.text(3)?,
-                file: c.text(4)?,
-                state: c.text(5)?,
-                origin: c.text(6)?,
-                run: c.integer_or_null(7)?,
-                sha256: c.text_or_null(8)?,
-                bytes: c.integer_or_null(9)?,
-                preview: c.text_or_null(10)?,
-                wrong: {
-                    c.integer(11)?;
-                    c.wrong
-                },
-            })
-        })
-        .map_err(self.db_error())?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(self.db_error())
-    }
-
-    /// Runs, read one at a time: the analysis of each, and what each run
-    /// directory may hold.
-    fn check_runs(&self, findings: &mut Findings) -> Result<(Runs, BTreeMap<String, RunDir>)> {
-        let mut stmt = self
-            .db
-            .prepare(
-                "SELECT id, analysis, tags, job, status, output_dir, outcome, error, result, kind,
-                 started, finished, overwrite
-                 FROM runs ORDER BY id",
-            )
-            .map_err(self.db_error())?;
-        let rows = stmt
-            .query_map([], |r| {
-                let mut c = Columns::new(r);
-                Ok(RunRow {
-                    id: r.get(0)?,
-                    analysis: c.text(1)?,
-                    tags: c.text(2)?,
-                    job: c.text(3)?,
-                    status: c.text(4)?,
-                    output_dir: c.text(5)?,
-                    outcome: c.text_or_null(6)?,
-                    error: c.text_or_null(7)?,
-                    result: c.text_or_null(8)?,
-                    kind: c.text(9)?,
-                    wrong: {
-                        c.integer(10)?;
-                        c.integer_or_null(11)?;
-                        c.integer(12)?;
-                        c.wrong
-                    },
-                })
-            })
-            .map_err(self.db_error())?;
-        let mut analyses = BTreeMap::new();
-        let mut dirs = BTreeMap::new();
-        for row in rows {
-            let row = row.map_err(self.db_error())?;
-            check_run(&row, findings, &mut dirs);
-            analyses.insert(row.id, (row.analysis, row.status));
-        }
-        Ok((analyses, dirs))
-    }
-
-    /// A dataset record: decoded, named by normalised tags, its file where
-    /// its origin puts it, of the recorded size and SHA-256, on the grid.
+    /// A dataset: decoded as the readers decode it, named by normalised
+    /// tags, its file where its origin puts it, of the recorded size and
+    /// SHA-256, in the format of its class, on the grid.
     fn check_dataset(
         &self,
-        row: &DatasetRow,
+        entry: &DatasetEntry,
         context: &Context<'_>,
         monitor: Monitor<'_>,
         findings: &mut Findings,
     ) -> Result<()> {
-        if row.state != "ready" {
-            // Being imported or deleted.
+        let subject = format!("dataset {}", entry.row.id);
+        if entry.state != "ready" {
+            if context.idle {
+                findings.add(&subject, format!("left {}", entry.state));
+            }
             return Ok(());
         }
-        let subject = format!("dataset {}", row.id);
-        let Some(class) = DataClass::from_code(&row.class) else {
-            findings.add(&subject, format!("unknown class {:?}", row.class));
+        if entry.row.file.is_empty() {
+            findings.add(&subject, "no file recorded");
             return Ok(());
+        }
+        let record = match entry.row.clone().decode() {
+            Ok(record) => record,
+            Err(e) => {
+                findings.add(&subject, problem(&e));
+                return Ok(());
+            }
         };
-        let Context {
-            runs,
-            dem,
-            grid,
-            hash,
-        } = *context;
-        if let Some(dem) = dem
-            && class == DataClass::Dem
-            && row.id != dem
-        {
+        let class = record.class;
+        if record.tags.is_empty() {
+            findings.add(&subject, "no tags");
+        } else if normalize_tags(&record.tags) != record.tags {
             findings.add(
                 &subject,
-                format!("a second DEM: the project's is dataset {dem}"),
+                format!("tags {:?} are not normalised", record.tags),
             );
-        }
-        match serde_json::from_str::<Vec<String>>(&row.tags) {
-            Ok(tags) if tags.is_empty() => findings.add(&subject, "no tags"),
-            Ok(tags) if normalize_tags(&tags) != tags => {
-                findings.add(&subject, format!("tags {tags:?} are not normalised"));
-            }
-            Ok(tags) if row.tags_key != tags.join("_") => findings.add(
-                &subject,
-                format!("tag key {:?} differs from its tags {tags:?}", row.tags_key),
-            ),
-            Ok(_) => {}
-            Err(e) => findings.add(&subject, format!("invalid tags: {e}")),
-        }
-        let extension = extension(class.kind());
-        if Path::new(&row.file).extension().and_then(|e| e.to_str()) != Some(extension) {
+        } else if entry.tags_key != record.tags.join("_") {
             findings.add(
                 &subject,
-                format!(
-                    "file {} of a {} is not .{extension}",
-                    row.file,
-                    class.label()
-                ),
+                format!("tag key {:?} differs from its tags", entry.tags_key),
             );
         }
-        match row.preview.as_deref().map(serde_json::from_str::<Summary>) {
-            None => findings.add(&subject, "no summary"),
-            Some(Err(e)) => findings.add(&subject, format!("invalid summary: {e}")),
-            Some(Ok(summary)) => {
-                let kind = match summary {
-                    Summary::Raster(_) => Kind::Raster,
-                    Summary::Vector(_) => Kind::Vector,
-                    Summary::Table(_) => Kind::Table,
-                };
-                if kind != class.kind() {
-                    findings.add(
-                        &subject,
-                        format!("a {} with a summary of another kind", class.label()),
-                    );
-                }
-            }
+        let kind = match record.summary {
+            Summary::Raster(_) => Kind::Raster,
+            Summary::Vector(_) => Kind::Vector,
+            Summary::Table(_) => Kind::Table,
+        };
+        if kind != class.kind() {
+            findings.add(
+                &subject,
+                format!("a {} with a summary of another kind", class.label()),
+            );
         }
-        match serde_json::from_str::<Origin>(&row.origin) {
-            Err(e) => findings.add(&subject, format!("invalid origin: {e}")),
-            Ok(Origin::Import { .. }) => {
-                let expected = format!("{DATASETS_DIR}/{}.{extension}", row.id);
-                if row.file != expected {
-                    findings.add(
-                        &subject,
-                        format!("an import whose file is {}, not {expected}", row.file),
-                    );
-                }
-                if let Some(run) = row.run {
+        let expected = match &record.origin {
+            Origin::Import { .. } => {
+                if let Some(run) = entry.run {
                     findings.add(
                         &subject,
                         format!("an import recorded as written by run {run}"),
                     );
                 }
+                layout::dataset_file(record.id, class.kind())
             }
-            Ok(Origin::Run { run, file }) => {
-                // A name, so that one file has one spelling.
-                let plain = Path::new(&file).file_name().and_then(|n| n.to_str()) == Some(&file);
-                if !plain {
-                    findings.add(&subject, format!("output {file:?} is not a file name"));
-                }
-                let expected = format!("{RUNS_DIR}/{run}/{file}");
-                if row.file != expected {
-                    findings.add(
-                        &subject,
-                        format!("output {file} of run {run} stored as {}", row.file),
-                    );
-                }
-                if row.run.is_none() && runs.contains_key(&run) {
-                    // Its removal would leave the dataset behind.
-                    findings.add(
-                        &subject,
-                        format!("written by run {run}, still recorded, but not linked to it"),
-                    );
-                }
-                if row.run.is_some_and(|r| r != run) {
-                    findings.add(
-                        &subject,
-                        format!("written by run {run}, recorded for run {:?}", row.run),
-                    );
-                }
-                // While its run is recorded, the run is done (its outputs
-                // and its status are written together) and the file is one
-                // its analysis declares for this class.
-                if let Some((analysis, status)) = row.run.and_then(|r| runs.get(&r)) {
-                    if status != "done" {
-                        findings.add(
-                            &subject,
-                            format!("an output of run {run}, which is {status}"),
-                        );
-                    }
-                    let declared = outputs_of(analysis).is_some_and(|outputs| {
-                        outputs
-                            .iter()
-                            .any(|o| o.file == file && o.class == Some(class))
-                    });
-                    if !declared {
-                        findings.add(
-                            &subject,
-                            format!("{file} is not a {} output of {}", class.label(), analysis),
-                        );
-                    }
-                }
-            }
-        }
-        // The file itself.
-        let path = match self.resolve_existing(Path::new(&row.file)) {
-            Ok(path) if path.is_file() => path,
-            Ok(_) => {
-                findings.add(&subject, format!("its file {} is not a file", row.file));
-                return Ok(());
-            }
-            Err(e) if e.kind() == crate::error::ErrorKind::Validation => {
-                findings.add(&subject, problem(&e));
-                return Ok(());
-            }
-            Err(_) => {
-                findings.add(&subject, format!("its file {} is missing", row.file));
-                return Ok(());
+            Origin::Run { run, file } => {
+                self.check_output(entry, *run, file, class, context, findings);
+                layout::run_file(*run, file)
             }
         };
-        if let Err(e) = super::check_self_contained(&path) {
-            // Read no further: it reads other files.
-            findings.add(&subject, problem(&e));
-            return Ok(());
-        }
-        // Stored as this engine writes the class: GeoTIFF, FlatGeobuf, CSV.
-        let expected = match class.kind() {
-            Kind::Raster => Some("GTiff"),
-            Kind::Vector => Some("FlatGeobuf"),
-            Kind::Table => Some("CSV"),
-            Kind::Config => None,
-        };
-        if let Some(expected) = expected {
-            match super::import::driver_of(&path, class.kind()) {
-                Ok(Some(driver)) if driver == expected => {}
-                Ok(found) => {
-                    findings.add(
-                        &subject,
-                        format!(
-                            "its file is {}, not {expected}",
-                            found.as_deref().unwrap_or("of no known format")
-                        ),
-                    );
-                    return Ok(());
-                }
-                Err(e) => {
-                    findings.add(&subject, problem(&e));
-                    return Ok(());
-                }
-            }
-        }
-        let recorded = u64::try_from(row.bytes.unwrap_or(-1)).ok();
-        let size = std::fs::metadata(&path).map(|m| m.len()).ok();
-        if recorded != size {
+        if record.file != expected {
             findings.add(
                 &subject,
-                format!(
-                    "its file {} differs from the one registered (size)",
-                    row.file
-                ),
+                format!("its file is {}, not {expected}", record.file),
             );
-        } else if hash {
-            match crate::report::fingerprints(&[("dataset", &path)], monitor.cancelled()) {
-                Ok(prints) => {
-                    if prints.first().map(|p| p.sha256.as_str()) != row.sha256.as_deref() {
-                        findings.add(
-                            &subject,
-                            format!("its file {} differs from the one registered", row.file),
-                        );
-                    }
-                }
+        }
+        if !record
+            .file
+            .ends_with(&format!(".{}", layout::extension(class.kind())))
+        {
+            findings.add(
+                &subject,
+                format!("{} is not a file of a {}", record.file, class.label()),
+            );
+        }
+        let Some(path) = self.check_file(
+            &subject,
+            &record.file,
+            entry.row.bytes,
+            entry.row.sha256.as_deref(),
+            context.hash,
+            monitor,
+            findings,
+        )?
+        else {
+            return Ok(());
+        };
+        if let Some(driver) = layout::driver(class.kind()) {
+            match super::import::driver_of(&path, class.kind()) {
+                Ok(Some(found)) if found == driver => {}
+                Ok(found) => findings.add(
+                    &subject,
+                    format!(
+                        "a {} file, not {driver}",
+                        found.as_deref().unwrap_or("unknown")
+                    ),
+                ),
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
                 Err(e) => findings.add(&subject, problem(&e)),
             }
         }
         if class.kind() == Kind::Raster
             && class != DataClass::Dem
-            && let Some(grid) = grid
+            && let Some(grid) = context.grid
         {
             // The project grid exactly: CRS, lattice, origin and size.
             match crate::raster::open_aligned_raster(&path, grid, class.label()) {
@@ -749,58 +618,226 @@ impl Project {
         Ok(())
     }
 
-    /// Saved jobs: of a known analysis, a JSON object (drafts may be
-    /// incomplete).
-    fn check_jobs(&self, findings: &mut Findings) -> Result<()> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id, analysis, document, name, revision, updated FROM jobs ORDER BY id")
-            .map_err(self.db_error())?;
-        let jobs: Vec<(Id, String, String, Vec<String>)> = stmt
-            .query_map([], |r| {
-                let mut c = Columns::new(r);
-                let (analysis, document) = (c.text(1)?, c.text(2)?);
-                c.text(3)?;
-                c.integer(4)?;
-                c.integer(5)?;
-                Ok((r.get(0)?, analysis, document, c.wrong))
-            })
-            .map_err(self.db_error())?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(self.db_error())?;
-        for (id, analysis, document, wrong) in jobs {
-            let subject = format!("saved job {id}");
-            if !wrong.is_empty() {
-                findings.add(&subject, wrong_types(&wrong));
+    /// Output `file` of run `run` as a dataset of `class`: linked to its
+    /// run while that is recorded, which is done and declares it.
+    fn check_output(
+        &self,
+        entry: &DatasetEntry,
+        run: Id,
+        file: &str,
+        class: DataClass,
+        context: &Context<'_>,
+        findings: &mut Findings,
+    ) {
+        let subject = format!("dataset {}", entry.row.id);
+        let Some(recorded) = context.snapshot.runs.get(&run) else {
+            if let Some(other) = entry.run {
+                findings.add(
+                    &subject,
+                    format!("written by run {run}, recorded for run {other}"),
+                );
+            }
+            return;
+        };
+        if entry.run != Some(run) {
+            // Its removal would leave the dataset behind.
+            findings.add(
+                &subject,
+                format!("written by run {run}, still recorded, but not linked to it"),
+            );
+        }
+        if recorded.status != "done" {
+            findings.add(
+                &subject,
+                format!("an output of run {run}, which is {}", recorded.status),
+            );
+        }
+        let declared = outputs_of(&recorded.analysis).is_some_and(|outputs| {
+            outputs
+                .iter()
+                .any(|o| o.file == file && o.class == Some(class))
+        });
+        if !declared {
+            findings.add(
+                &subject,
+                format!(
+                    "{file} is not a {} output of {}",
+                    class.label(),
+                    recorded.analysis
+                ),
+            );
+        }
+    }
+
+    /// File `file` of the inventory: in the project, a regular file reading
+    /// nothing but itself, of `bytes` and (with `hash`) `sha256`. Its path
+    /// when it can be read further.
+    #[allow(clippy::too_many_arguments)]
+    fn check_file(
+        &self,
+        subject: &str,
+        file: &str,
+        bytes: Option<i64>,
+        sha256: Option<&str>,
+        hash: bool,
+        monitor: Monitor<'_>,
+        findings: &mut Findings,
+    ) -> Result<Option<std::path::PathBuf>> {
+        let path = match self.resolve_existing(Path::new(file)) {
+            Ok(path) if path.is_file() => path,
+            Ok(_) => {
+                findings.add(subject, format!("{file} is not a file"));
+                return Ok(None);
+            }
+            Err(e) if e.kind() == crate::error::ErrorKind::Validation => {
+                findings.add(subject, problem(&e));
+                return Ok(None);
+            }
+            Err(_) => {
+                findings.add(subject, format!("{file} is missing"));
+                return Ok(None);
+            }
+        };
+        let (Some(bytes), Some(sha256)) = (bytes, sha256) else {
+            findings.add(subject, format!("{file} has no fingerprint"));
+            return Ok(None);
+        };
+        // A file GDAL reads (not a report) must read nothing but itself.
+        if layout::read_by_gdal(file)
+            && let Err(e) = super::check_self_contained(&path)
+        {
+            // Read no further: it reads other files.
+            findings.add(subject, problem(&e));
+            return Ok(None);
+        }
+        // Gone meanwhile (in use): a finding, which a later look may drop.
+        let Ok(size) = std::fs::metadata(&path).map(|m| m.len()) else {
+            findings.add(subject, format!("{file} is missing"));
+            return Ok(None);
+        };
+        if u64::try_from(bytes).ok() != Some(size) {
+            findings.add(
+                subject,
+                format!("{file} is {size} bytes, not the {bytes} recorded"),
+            );
+        } else if hash {
+            match crate::report::fingerprints(&[("file", &path)], monitor.cancelled()) {
+                Ok(mut found) => {
+                    if found.pop().map(|f| f.sha256).as_deref() != Some(sha256) {
+                        findings.add(subject, format!("{file} changed since it was recorded"));
+                    }
+                }
+                Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(_) => {
+                    findings.add(subject, format!("{file} cannot be read"));
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(path))
+    }
+
+    /// Runs: decoded as the readers decode them, of a known analysis; a
+    /// done analysis with its reports, their files as recorded; a run that
+    /// did not end done with no directory left.
+    fn check_runs(
+        &self,
+        context: &Context<'_>,
+        monitor: Monitor<'_>,
+        findings: &mut Findings,
+    ) -> Result<()> {
+        let snapshot = context.snapshot;
+        for (&id, run) in &snapshot.runs {
+            let subject = format!("run {id}");
+            if run.busy() {
+                if context.idle {
+                    findings.add(&subject, format!("left {}", run.status));
+                }
                 continue;
             }
-            if outputs_of(&analysis).is_none() {
-                findings.add(&subject, format!("no analysis named {analysis:?}"));
+            match self.run_record(id) {
+                Ok(_) => {}
+                // Removed since the snapshot.
+                Err(_) if !context.idle && !self.run_exists(id)? => continue,
+                Err(e) => findings.add(&subject, problem(&e)),
             }
-            if !serde_json::from_str::<serde_json::Value>(&document).is_ok_and(|d| d.is_object()) {
-                findings.add(&subject, "its document is not a JSON object");
+            if run.kind != "analysis" {
+                continue;
+            }
+            if outputs_of(&run.analysis).is_none() {
+                findings.add(&subject, format!("no analysis named {:?}", run.analysis));
+            }
+            if run.status == "done" && !snapshot.reported.contains(&id) {
+                findings.add(&subject, "done without its reports");
+            }
+        }
+        // Files kept with a run: in its directory (the schema says so), a
+        // report or an output of no class its analysis declares, of a run
+        // done.
+        for file in &snapshot.files {
+            let Some(id) = file.run else { continue };
+            if monitor.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let subject = format!("run {id}");
+            let mut found = Findings::default();
+            let name = file.path.rsplit('/').next().unwrap_or_default();
+            match snapshot.runs.get(&id) {
+                Some(run) if run.kind == "analysis" && run.status == "done" => {
+                    let declared = layout::REPORTS.contains(&name)
+                        || outputs_of(&run.analysis).is_some_and(|outputs| {
+                            outputs.iter().any(|o| o.file == name && o.class.is_none())
+                        });
+                    if !declared {
+                        found.add(&subject, format!("{name} is not a file it writes"));
+                    }
+                }
+                _ => found.add(&subject, format!("{} kept for no analysis done", file.path)),
+            }
+            if found.list.is_empty() {
+                self.check_file(
+                    &subject,
+                    &file.path,
+                    file.bytes,
+                    file.sha256.as_deref(),
+                    context.hash,
+                    monitor,
+                    &mut found,
+                )?;
+            }
+            // In use, a run removed meanwhile is not wrong.
+            if !found.list.is_empty() && (context.idle || self.run_exists(id)?) {
+                findings.extend(found);
             }
         }
         Ok(())
     }
 
-    /// Every file of the project is one its records account for.
-    fn check_tree(
-        &self,
-        datasets: &[DatasetRow],
-        dirs: &BTreeMap<String, RunDir>,
-        findings: &mut Findings,
-    ) -> Result<()> {
-        // Files of datasets, whatever their state, with their overviews and
-        // what a deletion leaves aside.
+    fn run_exists(&self, id: Id) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM runs WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(self.db_error())
+    }
+
+    /// Every file of the project is in the inventory, or derived from a
+    /// file there (overviews of a raster, a dataset being deleted).
+    fn check_tree(&self, context: &Context<'_>, findings: &mut Findings) -> Result<()> {
+        let snapshot = context.snapshot;
         let mut known: BTreeSet<String> = BTreeSet::new();
-        for row in datasets.iter().filter(|r| !r.file.is_empty()) {
-            known.insert(row.file.clone());
-            known.insert(format!("{}{OVERVIEW}", row.file));
-            if row.state != "ready" {
-                known.insert(format!("{}{DELETING}", row.file));
-                known.insert(format!("{}{DELETING}{OVERVIEW}", row.file));
+        for file in &snapshot.files {
+            if layout::has_overviews(&file.path) {
+                known.insert(format!("{}{}", file.path, layout::OVERVIEW));
             }
+            known.insert(file.path.clone());
+        }
+        for entry in snapshot.datasets.iter().filter(|e| e.state != "ready") {
+            let aside = format!("{}{DELETING}", entry.row.file);
+            known.insert(format!("{aside}{}", layout::OVERVIEW));
+            known.insert(aside);
         }
         let mut orphans: Vec<String> = Vec::new();
         let top = [DATASETS_DIR, RUNS_DIR, ARCHIVES_DIR, CACHE_DIR];
@@ -830,20 +867,42 @@ impl Project {
                 Ok(Vec::new())
             }
         };
-        for (name, entry) in list(DATASETS_DIR, findings)? {
-            let file = format!("{DATASETS_DIR}/{name}");
-            match entry {
-                Entry::File if known.contains(&file) => {}
-                Entry::Other => findings.add(&file, "a link, or not a regular file"),
-                _ => orphans.push(file),
-            }
+        let files_in =
+            |dir: &str, findings: &mut Findings, orphans: &mut Vec<String>| -> Result<()> {
+                for (name, entry) in read_dir(&self.root.join(dir), dir, findings)? {
+                    let path = format!("{dir}/{name}");
+                    match entry {
+                        Entry::File if known.contains(&path) => {
+                            if path.ends_with(layout::OVERVIEW)
+                                && let Err(e) = super::check_self_contained(&self.root.join(&path))
+                            {
+                                findings.add(&path, problem(&e));
+                            }
+                        }
+                        Entry::File => orphans.push(path),
+                        _ => findings.add(&path, "a link, or not a regular file"),
+                    }
+                }
+                Ok(())
+            };
+        if real.contains(DATASETS_DIR) {
+            files_in(DATASETS_DIR, findings, &mut orphans)?;
         }
+        let dirs: BTreeMap<&str, &RunEntry> = snapshot
+            .runs
+            .values()
+            .filter(|r| !r.output_dir.is_empty())
+            .map(|r| (r.output_dir.as_str(), r))
+            .collect();
+        let recorded: BTreeSet<&str> = snapshot
+            .files
+            .iter()
+            .filter_map(|f| f.path.rsplit_once('/').map(|(dir, _)| dir))
+            .collect();
         for (name, entry) in list(RUNS_DIR, findings)? {
             let dir = format!("{RUNS_DIR}/{name}");
-            if Staging::is_one(&name) && matches!(entry, Entry::Dir) {
-                continue;
-            }
             match entry {
+                Entry::Dir if Staging::is_one(&name) && !context.idle => continue,
                 Entry::Dir => {}
                 Entry::File => {
                     orphans.push(dir);
@@ -854,195 +913,65 @@ impl Project {
                     continue;
                 }
             }
-            let allowed = dirs.get(&dir);
-            if matches!(allowed, Some(RunDir::Busy)) {
-                continue;
-            }
-            let files = match allowed {
-                Some(RunDir::Finished(analysis)) => run_files(analysis),
-                _ => BTreeSet::new(),
-            };
-            for (file, entry) in read_dir(&self.root.join(&dir), &dir, findings)? {
-                let path = format!("{dir}/{file}");
-                let declared = files.contains(&file);
-                match entry {
-                    Entry::File if declared || known.contains(&path) => {}
-                    Entry::Other => findings.add(&path, "a link, or not a regular file"),
-                    _ => orphans.push(path),
+            match dirs.get(dir.as_str()) {
+                // At work: anything.
+                Some(run) if run.busy() => continue,
+                Some(run) if run.status != "done" => {
+                    findings.add(&dir, format!("left by a run that is {}", run.status));
+                    continue;
                 }
+                None if !recorded.contains(dir.as_str()) => {
+                    orphans.push(dir);
+                    continue;
+                }
+                _ => {}
             }
+            files_in(&dir, findings, &mut orphans)?;
         }
         for (name, entry) in list(ARCHIVES_DIR, findings)? {
             // Archives, and the temporary files of one being written.
             let path = format!("{ARCHIVES_DIR}/{name}");
             match entry {
-                Entry::File if name.ends_with(".zip") || name.starts_with('.') => {}
-                Entry::Other => findings.add(&path, "a link, or not a regular file"),
-                _ => orphans.push(path),
+                Entry::File if name.ends_with(".zip") && !name.starts_with('.') => {}
+                Entry::File if name.starts_with('.') && !context.idle => {}
+                Entry::File => orphans.push(path),
+                _ => findings.add(&path, "a link, or not a regular file"),
             }
         }
         for path in orphans {
-            // Gone since (a run removed meanwhile), or recorded since.
-            let entry = std::fs::symlink_metadata(self.root.join(&path));
-            let Ok(entry) = entry else { continue };
-            if !entry.is_file() || !self.recorded_since(&path, dirs)? {
-                findings.add(&path, "no record of the project accounts for this file");
+            // Gone since, or recorded since (an import or a run meanwhile).
+            if !context.idle
+                && (std::fs::symlink_metadata(self.root.join(&path)).is_err()
+                    || self.recorded_since(&path)?)
+            {
+                continue;
             }
+            findings.add(&path, "no record of the project accounts for it");
         }
         Ok(())
     }
 
-    /// Whether `path`, a file no record named when they were read, is now
-    /// a dataset file, or a file of a run that was at work or not recorded
-    /// then (`dirs`): one at work now, or one of the files it declares.
-    fn recorded_since(&self, path: &str, dirs: &BTreeMap<String, RunDir>) -> Result<bool> {
-        let dataset: bool = self
-            .db
+    /// Whether `path` is accounted for now: a file of the inventory, the
+    /// overviews of a raster there, a file of a dataset being deleted, a run
+    /// directory recorded since, or in the directory of a run at work.
+    fn recorded_since(&self, path: &str) -> Result<bool> {
+        let run_dir = path.split('/').take(2).collect::<Vec<_>>().join("/");
+        let raster = format!("*.{}", layout::extension(Kind::Raster));
+        self.db
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM datasets WHERE file = ?1 OR file || ?2 = ?1
-                 OR (state != 'ready' AND (file || ?3 = ?1 OR file || ?3 || ?2 = ?1)))",
-                [path, OVERVIEW, DELETING],
+                "SELECT EXISTS (SELECT 1 FROM files WHERE path = ?1
+                     OR (path GLOB ?5 AND path || ?2 = ?1))
+                 OR EXISTS (SELECT 1 FROM files f JOIN datasets d ON d.id = f.dataset
+                     WHERE d.state != 'ready' AND (f.path || ?3 = ?1
+                         OR (f.path GLOB ?5 AND f.path || ?3 || ?2 = ?1)))
+                 OR EXISTS (SELECT 1 FROM runs WHERE output_dir = ?4
+                     AND ((?1 = ?4 AND status = 'done') OR status IN ('queued', 'running')))
+                 OR EXISTS (SELECT 1 FROM files WHERE substr(path, 1, length(?1) + 1) = ?1 || '/')",
+                rusqlite::params![path, layout::OVERVIEW, DELETING, run_dir, raster],
                 |r| r.get(0),
             )
-            .map_err(self.db_error())?;
-        if dataset {
-            return Ok(true);
-        }
-        let Some((dir, name)) = path.rsplit_once('/') else {
-            return Ok(false);
-        };
-        let Some(id) = dir
-            .strip_prefix(&format!("{RUNS_DIR}/"))
-            .and_then(|id| id.parse::<Id>().ok())
-        else {
-            return Ok(false);
-        };
-        if matches!(dirs.get(dir), Some(RunDir::Finished(_))) {
-            // Unless the run was removed since: its files go next.
-            let removed: bool = self
-                .db
-                .query_row(
-                    "SELECT NOT EXISTS (SELECT 1 FROM runs WHERE id = ?1)",
-                    [id],
-                    |r| r.get(0),
-                )
-                .map_err(self.db_error())?;
-            return Ok(removed);
-        }
-        // Read as the rows are: a malformed value is no error here.
-        let run: Option<(String, String, String, Vec<String>)> = self
-            .db
-            .query_row(
-                "SELECT analysis, status, output_dir FROM runs WHERE id = ?1",
-                [id],
-                |r| {
-                    let mut c = Columns::new(r);
-                    Ok((c.text(0)?, c.text(1)?, c.text(2)?, c.wrong))
-                },
-            )
-            .optional()
-            .map_err(self.db_error())?;
-        Ok(run.is_some_and(|(analysis, status, output_dir, wrong)| {
-            wrong.is_empty()
-                && output_dir == dir
-                && (matches!(status.as_str(), "queued" | "running")
-                    || run_files(&analysis).contains(name))
-        }))
+            .map_err(self.db_error())
     }
-}
-
-/// A run: decoded, of a known analysis, its job typed once it was
-/// accepted, its output directory its own, noted in `dirs` with what it
-/// may hold.
-fn check_run(row: &RunRow, findings: &mut Findings, dirs: &mut BTreeMap<String, RunDir>) {
-    let subject = format!("run {}", row.id);
-    if !row.wrong.is_empty() {
-        findings.add(&subject, wrong_types(&row.wrong));
-        return;
-    }
-    match serde_json::from_str::<Vec<String>>(&row.tags) {
-        Ok(tags) if normalize_tags(&tags) != tags => {
-            findings.add(&subject, format!("tags {tags:?} are not normalised"));
-        }
-        Ok(_) => {}
-        Err(e) => findings.add(&subject, format!("invalid tags: {e}")),
-    }
-    if serde_json::from_str::<serde_json::Value>(&row.job).is_err() {
-        findings.add(&subject, "its job is not JSON");
-    }
-    if let Some(error) = &row.error
-        && serde_json::from_str::<RunError>(error).is_err()
-    {
-        findings.add(&subject, "invalid error");
-    }
-    if let Some(result) = &row.result
-        && serde_json::from_str::<serde_json::Value>(result).is_err()
-    {
-        findings.add(&subject, "invalid result");
-    }
-    let busy = matches!(row.status.as_str(), "queued" | "running");
-    if row.kind == "manage" {
-        if !row.output_dir.is_empty() {
-            findings.add(&subject, "an operation with an output directory");
-        }
-        return;
-    }
-    if outputs_of(&row.analysis).is_none() {
-        findings.add(&subject, format!("no analysis named {:?}", row.analysis));
-        return;
-    }
-    if row.output_dir.is_empty() {
-        // Being recorded, refused before it was accepted, or interrupted
-        // meanwhile: no directory, any job.
-        if row.status == "done" {
-            findings.add(
-                &subject,
-                format!("{} without an output directory", row.status),
-            );
-        }
-        return;
-    }
-    let own = format!("{RUNS_DIR}/{}", row.id);
-    if row.output_dir != own {
-        findings.add(
-            &subject,
-            format!("its output directory is {}, not {own}", row.output_dir),
-        );
-        return;
-    }
-    if !parses_as_job(&row.analysis, &row.job) {
-        findings.add(&subject, format!("its job is not a {} job", row.analysis));
-    }
-    if row.status == "done" && row.outcome.is_none() {
-        findings.add(&subject, "done without an outcome");
-    }
-    let allowed = if busy {
-        RunDir::Busy
-    } else {
-        RunDir::Finished(row.analysis.clone())
-    };
-    dirs.insert(own, allowed);
-}
-
-/// Extension of the files of a kind of dataset.
-pub(super) fn extension(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Raster => "tif",
-        Kind::Vector => "fgb",
-        Kind::Table => "csv",
-        Kind::Config => "json",
-    }
-}
-
-/// Files a finished run of `analysis` may hold in its directory: its
-/// reports and the outputs it declares, with their overviews.
-pub(super) fn run_files(analysis: &str) -> BTreeSet<String> {
-    let mut files: BTreeSet<String> = RUN_FILES.iter().map(|f| (*f).to_owned()).collect();
-    for output in outputs_of(analysis).unwrap_or_default() {
-        files.insert(output.file.to_owned());
-        files.insert(format!("{}{OVERVIEW}", output.file));
-    }
-    files
 }
 
 /// What an entry of a directory is.
@@ -1054,10 +983,9 @@ enum Entry {
     Other,
 }
 
-/// Names of the entries of `dir` and what each is (links not followed);
-/// none when it does not exist.
-/// Entries of `dir` (`label` in the project), by name; a name that is not
-/// UTF-8 is a finding, not an entry.
+/// Entries of `dir` (`label` in the project), by name, links not followed;
+/// none when it does not exist. A name that is not UTF-8 is a finding, not
+/// an entry.
 fn read_dir(dir: &Path, label: &str, findings: &mut Findings) -> Result<Vec<(String, Entry)>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1084,15 +1012,6 @@ fn read_dir(dir: &Path, label: &str, findings: &mut Findings) -> Result<Vec<(Str
     }
     names.sort();
     Ok(names)
-}
-
-/// The finding for columns holding values of another type.
-fn wrong_types(columns: &[String]) -> String {
-    format!(
-        "{} {} a value of another type than this engine writes",
-        columns.join(", "),
-        if columns.len() == 1 { "holds" } else { "hold" }
-    )
 }
 
 /// What `error` says, without the prefix of its kind.

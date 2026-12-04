@@ -224,13 +224,16 @@ Metadata in SQLite, data in files:
   becomes an input of zonal statistics).
 - **Validation**: `Project::validate` (`project.check`, `accessmod project
   check`) answers whether a project is exactly what this engine writes:
-  quick, the database (schema, integrity, links, metadata); full, also
-  every record decoded and consistent with its origin, every file of the
-  directory accounted for by a record, sizes and SHA-256 as recorded,
-  rasters on the grid. Work in progress (imports, deletions, queued and
-  running runs) is not a finding. Removing a run while keeping its
-  datasets deletes what only the run accounted for (its reports, outputs
-  kept with the run).
+  quick, the database (schema, integrity, links, the project row); full,
+  also every record decoded as the readers decode it, every file of the
+  directory in the inventory (`files`: path, owner, size, SHA-256;
+  overviews derived, beside their raster), sizes and SHA-256 as recorded,
+  rasters on the grid. The schema holds every rule SQLite can enforce; the
+  validator, the rest. In a project in use, work in progress (imports,
+  deletions, queued and running runs) is not a finding. Removing a run
+  while keeping its datasets deletes the files the inventory gives the run
+  (its reports, outputs kept with the run). A run keeps the inputs it read
+  (file, SHA-256) after they are removed or replaced.
 - **Import**: a raster on the project lattice is converted to tiled GeoTIFF
   with `.ovr` overviews; a misaligned raster needs an explicit resampling step
   whose method is recorded, never an implicit one. Vectors are converted to
