@@ -11,7 +11,7 @@ import type { FeatureCollection } from "geojson";
 import type maplibregl from "maplibre-gl";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, issuesOf } from "../api/client";
-import { useCountries, useOperations, useProjects, useUnits } from "../api/queries";
+import { upsertOperation, useCountries, useOperations, useProjects, useUnits } from "../api/queries";
 import { BUFFERS_KM, creatorStore, ferriesOn, LEVELS, type Layers, missing, params, RESOLUTIONS_M, scenariosOn } from "../state/creator";
 import { jobPanel } from "../state/job-panel";
 import { nameTaken } from "../state/project-summary";
@@ -48,6 +48,7 @@ export function RegionPanel() {
     setState({ kind: "sending" });
     try {
       const operation = await api.command("creator.create", ready);
+      upsertOperation(operation);
       setState({ kind: "idle" });
       jobPanel.dispatch({ type: "follow", task: { kind: "operation", id: operation.id } });
     } catch (error) {

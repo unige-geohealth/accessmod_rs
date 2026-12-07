@@ -211,7 +211,9 @@ impl Project {
                     hash,
                     idle,
                 };
-                for entry in &snapshot.datasets {
+                let total = snapshot.datasets.len() as u64;
+                monitor.advance("records", 0, Some(total));
+                for (index, entry) in snapshot.datasets.iter().enumerate() {
                     if monitor.is_cancelled() {
                         return Err(Error::Cancelled);
                     }
@@ -222,6 +224,7 @@ impl Project {
                     if !found.list.is_empty() && (idle || self.unchanged(entry)?) {
                         findings.extend(found);
                     }
+                    monitor.advance("records", (index + 1) as u64, Some(total));
                 }
                 self.check_runs(&context, monitor, &mut findings)?;
                 for (id, analysis) in &snapshot.jobs {

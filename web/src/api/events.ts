@@ -3,7 +3,7 @@
 // place events enter the client.
 import { useEffect } from "react";
 import type { Api } from "../generated/types";
-import { keys, type ProgressByRun, queryClient } from "./queries";
+import { keys, type ProgressByRun, queryClient, upsertOperation } from "./queries";
 import { notifications, operationNotice, runNotice } from "../state/notifications";
 import { settleOperation, settleRun } from "./tasks";
 
@@ -60,10 +60,7 @@ function handle(event: Api.Event) {
         const notice = operationNotice(event.operation, now());
         if (notice !== null) notifications.dispatch({ type: "notice", notice });
       }
-      queryClient.setQueryData<Api.PendingOperation[]>(keys.operations, (all) => [
-        ...(all ?? []).filter((o) => o.id !== event.operation.id),
-        event.operation,
-      ]);
+      upsertOperation(event.operation);
       // A done one is a run of the project it made.
       if (event.operation.status === "done") {
         void queryClient.invalidateQueries({ queryKey: keys.projects });

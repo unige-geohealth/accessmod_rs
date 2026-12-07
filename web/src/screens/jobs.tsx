@@ -27,7 +27,9 @@ export function JobsScreen({ route }: { route: Route }) {
   const entries = useMemo(
     () =>
       ofKind(
-        newestFirst([...pendingJobs(operations ?? []), ...(all.data ?? [])]).filter((e) => scope === "all" || (!e.pending && e.project === route.project)),
+        newestFirst([...pendingJobs(operations ?? []), ...(all.data ?? [])]).filter(
+          (e) => scope === "all" || (e.pending ? isActive(e.run) : e.project === route.project),
+        ),
         kind,
       ),
     [all.data, operations, scope, kind, route.project],

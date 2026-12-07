@@ -12,7 +12,7 @@ import { useI18n } from "@accessmod/ui/i18n";
 import type maplibregl from "maplibre-gl";
 import { useState } from "react";
 import { api, issuesOf } from "../api/client";
-import { keys, queryClient, useBounds, useOperations, useProject, useProjectListing, useProjects, useSettings } from "../api/queries";
+import { keys, queryClient, upsertOperation, useBounds, useOperations, useProject, useProjectListing, useProjects, useSettings } from "../api/queries";
 import { operationDone, runResult } from "../api/tasks";
 import { current, HOME, navigate, type Route } from "../app/route";
 import type { Api } from "../generated/types";
@@ -138,6 +138,7 @@ function NewPanel() {
       const operation = isProjectFile(files)
         ? await api.command("project.import", { name: name.trim(), package: source })
         : await api.command("project.create", { name: name.trim(), dem: source });
+      upsertOperation(operation);
       queued({ kind: "operation", id: operation.id });
       const made = await operationDone(operation.id);
       await queryClient.invalidateQueries({ queryKey: keys.projects });

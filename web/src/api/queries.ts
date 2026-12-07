@@ -78,8 +78,16 @@ export const useJobs = (slug: string | null) =>
 /** Tasks of the lanes, read once then kept current by events. */
 export const useQueue = () => useQuery({ queryKey: keys.queue, queryFn: () => api.queue(), staleTime: Infinity });
 
-/** Operations making projects, read once then kept current by events. */
-export const useOperations = () => useQuery({ queryKey: keys.operations, queryFn: () => api.operations(), staleTime: Infinity });
+/** Insert or replace a pending operation in the cached list (used on command return and SSE). */
+export function upsertOperation(operation: Api.PendingOperation) {
+  queryClient.setQueryData<Api.PendingOperation[]>(keys.operations, (all) => [
+    ...(all ?? []).filter((o) => o.id !== operation.id),
+    operation,
+  ]);
+}
+
+/** Operations making projects, read on mount and kept current by events. */
+export const useOperations = () => useQuery({ queryKey: keys.operations, queryFn: () => api.operations() });
 
 /** Progress of the runs of project `slug`: pushed by events, never fetched. */
 const progressQuery = (slug: string) => ({
