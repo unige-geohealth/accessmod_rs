@@ -1,4 +1,21 @@
 {
+  "$defs": {
+    "ArchiveFormat": {
+      "description": "Layout of files inside a data archive.",
+      "oneOf": [
+        {
+          "const": "named",
+          "description": "One directory per dataset named `<class>__<tags>` with the data file\nand a `metadata.json`; chosen runs keep `job_run<id>.json` with paths\nrewritten to the archived files.",
+          "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "Exact project paths (`datasets/<id>.<ext>`, `runs/<id>/<file>`,\n`runs/<id>/run.json`, untouched `job_run<id>.json`) for CLI replay.",
+          "type": "string"
+        }
+      ]
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "`archive.create`.",
@@ -11,6 +28,11 @@
         "type": "integer"
       },
       "type": "array"
+    },
+    "format": {
+      "$ref": "#/$defs/ArchiveFormat",
+      "default": "named",
+      "description": "Layout of files inside the archive (`named` by default, or `project`\nfor the raw project paths)."
     },
     "name": {
       "default": "",

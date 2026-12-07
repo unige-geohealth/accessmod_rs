@@ -661,7 +661,13 @@ fn project_files_round_trip_with_or_without_results() {
 
     // A data archive is not a project file; a database with code is refused.
     let data = project
-        .create_archive("", &[1], &[], Monitor::QUIET)
+        .create_archive(
+            "",
+            &[1],
+            &[],
+            accessmod_io::project::ArchiveFormat::default(),
+            Monitor::QUIET,
+        )
         .expect("archive");
     let err = Project::import_package(
         &project.archive_path(&data.name).expect("path"),
@@ -1332,6 +1338,7 @@ fn archived_runs_replay_to_identical_outputs() {
     use accessmod_io::analysis::Analysis;
     use accessmod_io::archive::{Limits, extract};
     use accessmod_io::job::JobFile;
+    use accessmod_io::project::ArchiveFormat;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let project = project_with_inputs(dir.path());
@@ -1340,7 +1347,7 @@ fn archived_runs_replay_to_identical_outputs() {
         .run_named(
             "travel-time",
             &travel_time_job(),
-            &[],
+            &["demo".into()],
             false,
             &settings,
             Monitor::QUIET,
@@ -1348,8 +1355,78 @@ fn archived_runs_replay_to_identical_outputs() {
         .expect("run");
     // The run filter of Data: its inputs and outputs, and its job.
     let datasets: Vec<i64> = run.inputs.iter().chain(&run.datasets).copied().collect();
+
+    // 1. Named format (default): one folder per dataset (<class>__<tags>) with
+    // metadata.json, and rewritten paths in job_run<id>.json so replay works.
+    let named = project
+        .create_archive(
+            "named",
+            &datasets,
+            &[run.id],
+            ArchiveFormat::Named,
+            Monitor::QUIET,
+        )
+        .expect("named archive");
+    assert!(named.name.starts_with("named_") && named.name.ends_with(".zip"));
+    let named_out = dir.path().join("out_named");
+    let named_manifest = extract(
+        &project.archive_path(&named.name).expect("path"),
+        &named_out,
+        Limits::default(),
+        Monitor::QUIET,
+    )
+    .expect("extract named");
+    assert_eq!(named_manifest.format, "accessmod-data");
+    assert_eq!(named_manifest.content["format"], "named");
+    assert_eq!(named_manifest.content["runs"][0]["replayable"], true);
+    assert!(
+        named_manifest
+            .files
+            .iter()
+            .all(|f| !f.path.ends_with(".ovr"))
+    );
+    assert!(named_out.join("rDem__dem/rDem__dem.tif").is_file());
+    assert!(named_out.join("rDem__dem/metadata.json").is_file());
+    assert!(
+        named_out
+            .join("rLandCoverMerged__base/rLandCoverMerged__base.tif")
+            .is_file()
+    );
+    assert!(
+        named_out
+            .join("rTravelTime__demo/rTravelTime__demo.tif")
+            .is_file()
+    );
+    assert!(named_out.join("rTravelTime__demo/metadata.json").is_file());
+    assert!(named_out.join("job_run1_report.json").is_file());
+    let meta: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(named_out.join("rTravelTime__demo/metadata.json")).expect("metadata"),
+    )
+    .expect("metadata json");
+    assert_eq!(meta["class"], "rTravelTime");
+    assert_eq!(meta["tags"], serde_json::json!(["demo"]));
+    assert_eq!(meta["file"], "rTravelTime__demo/rTravelTime__demo.tif");
+    let named_job =
+        <TravelTime as Analysis>::Job::from_file(&named_out.join("job_run1.json")).expect("job");
+    accessmod_io::fixtures::run_job::<TravelTime>(named_job, &settings).expect("replay named");
+    for file in ["travel_time_seconds.tif", "nearest_facility.tif"] {
+        assert_eq!(
+            std::fs::read(named_out.join("replay_run1").join(file)).expect("replayed"),
+            std::fs::read(project.root().join("runs/1").join(file)).expect("original"),
+            "named {file}"
+        );
+    }
+    project.remove_archive(&named.name).expect("remove named");
+
+    // 2. Project (job-ready) format: raw project paths and untouched job paths.
     let info = project
-        .create_archive("e2e", &datasets, &[run.id], Monitor::QUIET)
+        .create_archive(
+            "e2e",
+            &datasets,
+            &[run.id],
+            ArchiveFormat::Project,
+            Monitor::QUIET,
+        )
         .expect("archive");
     assert!(info.name.starts_with("e2e_") && info.name.ends_with(".zip"));
     assert_eq!(
@@ -1366,6 +1443,7 @@ fn archived_runs_replay_to_identical_outputs() {
     )
     .expect("extract");
     assert_eq!(manifest.format, "accessmod-data");
+    assert_eq!(manifest.content["format"], "project");
     assert_eq!(manifest.content["runs"][0]["replayable"], true);
     // No overview: they are rebuilt.
     assert!(manifest.files.iter().all(|f| !f.path.ends_with(".ovr")));
@@ -1384,7 +1462,13 @@ fn archived_runs_replay_to_identical_outputs() {
 
     // Without its inputs, the run is not replayable; archives are removed by name.
     let partial = project
-        .create_archive("", &run.datasets, &[run.id], Monitor::QUIET)
+        .create_archive(
+            "",
+            &run.datasets,
+            &[run.id],
+            ArchiveFormat::default(),
+            Monitor::QUIET,
+        )
         .expect("archive");
     assert!(partial.name.starts_with("am6_export_"));
     let manifest = accessmod_io::archive::manifest(
@@ -1400,12 +1484,18 @@ fn archived_runs_replay_to_identical_outputs() {
     }
     assert!(
         project
-            .create_archive("", &[], &[], Monitor::QUIET)
+            .create_archive("", &[], &[], ArchiveFormat::default(), Monitor::QUIET)
             .is_err()
     );
     assert!(
         project
-            .create_archive("bad name!", &[1], &[], Monitor::QUIET)
+            .create_archive(
+                "bad name!",
+                &[1],
+                &[],
+                ArchiveFormat::default(),
+                Monitor::QUIET
+            )
             .is_err()
     );
 
@@ -1415,7 +1505,13 @@ fn archived_runs_replay_to_identical_outputs() {
     let mut rest: Vec<i64> = run.inputs.iter().chain(&run.datasets).copied().collect();
     rest.retain(|&id| id != 2);
     let gone = project
-        .create_archive("gone", &rest, &[run.id], Monitor::QUIET)
+        .create_archive(
+            "gone",
+            &rest,
+            &[run.id],
+            ArchiveFormat::default(),
+            Monitor::QUIET,
+        )
         .expect("archive");
     let manifest = accessmod_io::archive::manifest(
         &project.archive_path(&gone.name).expect("path"),
@@ -1423,6 +1519,7 @@ fn archived_runs_replay_to_identical_outputs() {
     )
     .expect("manifest");
     assert_eq!(manifest.content["runs"][0]["replayable"], false);
+    accessmod_io::fixtures::assert_valid(&project);
 
     // Files that are links out of the project are never archived nor served.
     #[cfg(unix)]
@@ -1433,7 +1530,7 @@ fn archived_runs_replay_to_identical_outputs() {
         std::fs::remove_file(&facilities).expect("rm");
         std::os::unix::fs::symlink(&secret, &facilities).expect("link");
         let err = project
-            .create_archive("", &[3], &[], Monitor::QUIET)
+            .create_archive("", &[3], &[], ArchiveFormat::default(), Monitor::QUIET)
             .expect_err("link");
         assert!(err.to_string().contains("leaves the project"), "{err}");
         std::os::unix::fs::symlink(&secret, project.root().join("archives/evil.zip"))

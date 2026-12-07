@@ -73,6 +73,7 @@ export function SettingsScreen() {
   const admin = useSession().data?.admin === true;
   const overwrite = usePreference("overwrite");
   const advanced = usePreference("advanced");
+  const archiveProjectFormat = usePreference("archiveProjectFormat");
   return (
     <Columns
       left={
@@ -89,6 +90,11 @@ export function SettingsScreen() {
           <SectionCard title="settings.analyses">
             <CheckboxField label="settings.overwrite" checked={overwrite} onChange={(on) => setPreference("overwrite", on)} />
             <CheckboxField label="settings_advanced_tools" checked={advanced} onChange={(on) => setPreference("advanced", on)} />
+            <CheckboxField
+              label="settings.archive_project_format"
+              checked={archiveProjectFormat}
+              onChange={(on) => setPreference("archiveProjectFormat", on)}
+            />
           </SectionCard>
           <SectionCard title="settings_system_info_title">
             <EntryList entries={[[t("menu_version_current"), health.data?.version ?? "-"]]} />

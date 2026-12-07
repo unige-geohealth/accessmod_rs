@@ -17,6 +17,7 @@ import { keys, queryClient, useArchives, useDatasets, useRuns } from "../api/que
 import { navigate, type Route } from "../app/route";
 import type { Api } from "../generated/types";
 import { useBatch } from "../state/batch";
+import { usePreference } from "../state/preferences";
 import {
   ACCEPT,
   classLabel,
@@ -275,6 +276,7 @@ function ArchivePanel({
 }) {
   const { t } = useI18n();
   const f = useFmt();
+  const projectFormat = usePreference("archiveProjectFormat");
   const archives = useArchives(project).data ?? [];
   const [prefix, setPrefix] = useState("");
   const [chosen, setChosen] = useState<string | undefined>(undefined);
@@ -307,6 +309,7 @@ function ArchivePanel({
         name: prefix.trim(),
         datasets: chosenDatasets.map((d) => d.id),
         runs: chosenRuns,
+        format: projectFormat ? "project" : "named",
       });
       queued({ kind: "run", project, id: run.id });
       const archive = await runResult<Api.Archive>(project, run.id);
@@ -329,6 +332,11 @@ function ArchivePanel({
   return (
     <div className="flex flex-col gap-[15px]">
       <TextField label="data.archive_prefix" value={prefix} onChange={setPrefix} />
+      {projectFormat && (
+        <p className="text-xs text-muted-foreground">
+          <T k="data.archive_format_project_note" />
+        </p>
+      )}
       {chosenDatasets.length + chosenRuns.length === 0 ? (
         <p className="text-muted-foreground">
           <T k="data_archive_data_selected_table" />

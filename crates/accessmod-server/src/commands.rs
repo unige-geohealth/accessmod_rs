@@ -471,6 +471,10 @@ pub struct CreateArchive {
     /// Runs whose jobs to archive.
     #[serde(default)]
     pub runs: Vec<Id>,
+    /// Layout of files inside the archive (`named` by default, or `project`
+    /// for the raw project paths).
+    #[serde(default)]
+    pub format: accessmod_io::project::ArchiveFormat,
 }
 
 /// An archive of a project.
@@ -986,6 +990,7 @@ fn create_archive(state: &AppState, _: &Principal, params: CreateArchive) -> Api
         "name": params.name,
         "datasets": params.datasets,
         "runs": params.runs,
+        "format": params.format,
     });
     let (slug, inputs) = (params.project.clone(), params.datasets.clone());
     operations::queue_in_project(
@@ -996,8 +1001,13 @@ fn create_archive(state: &AppState, _: &Principal, params: CreateArchive) -> Api
         &inputs,
         |_, _| {},
         move |project, monitor| {
-            let info =
-                project.create_archive(&params.name, &params.datasets, &params.runs, monitor)?;
+            let info = project.create_archive(
+                &params.name,
+                &params.datasets,
+                &params.runs,
+                params.format,
+                monitor,
+            )?;
             Ok((format!("archived as {}", info.name), info))
         },
     )

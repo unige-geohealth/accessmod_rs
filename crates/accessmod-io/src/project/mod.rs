@@ -39,7 +39,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use archives::{ARCHIVES_DIR, ArchiveInfo, ArchivedDataset, ArchivedRun, DATA_ARCHIVE};
+pub use archives::{
+    ARCHIVES_DIR, ArchiveFormat, ArchiveInfo, ArchivedDataset, ArchivedRun, DATA_ARCHIVE,
+};
 pub use import::{ImportOptions, check_self_contained, resampling};
 pub use package::{PACKAGE_EXTENSION, PACKAGE_FORMAT, PackageContent};
 pub use runs::{RunError, RunKind, RunRecord, RunStatus};

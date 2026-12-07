@@ -8,7 +8,9 @@ export type Preference =
   /** Analyses may replace datasets of their output classes and tags (AM5 "overwrite warning"). */
   | "overwrite"
   /** Options AM5 shows only to advanced users ("Enable advanced options in modules"). */
-  | "advanced";
+  | "advanced"
+  /** Export data archives in raw project layout (job-ready) instead of named folders per dataset. */
+  | "archiveProjectFormat";
 
 const storageKey = (p: Preference) => `am.${p}`;
 const listeners = new Set<() => void>();

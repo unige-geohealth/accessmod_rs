@@ -1169,6 +1169,12 @@
     "es": "Faltan entradas de trabajos seleccionados; no podrán reproducirse desde este archivo: %s",
     "pt": "Faltam entradas de trabalhos selecionados; não poderão ser reproduzidos a partir deste arquivo: %s"
   },
+  "data.archive_format_project_note": {
+    "en": "Job-ready (project) format active in Settings: files keep project paths for CLI replay.",
+    "fr": "Format projet (prêt pour CLI) actif dans Paramètres : les fichiers gardent leurs chemins projet pour le replay CLI.",
+    "es": "Formato de proyecto (listo para CLI) activo en Configuración: los archivos conservan las rutas del proyecto para la reproducción CLI.",
+    "pt": "Formato de projeto (pronto para CLI) ativo nas Configurações: os arquivos mantêm os caminhos do projeto para repetição CLI."
+  },
   "analysis.output_ok": {
     "en": "ok",
     "fr": "ok",
@@ -1198,6 +1204,12 @@
     "fr": "Autoriser l'écrasement des résultats : une analyse remplace les données de même classe et tags une fois terminée",
     "es": "Permitir sobrescribir los resultados: un análisis reemplaza los datos de la misma clase y etiquetas al terminar",
     "pt": "Permitir substituir os resultados: uma análise substitui os dados da mesma classe e etiquetas ao terminar"
+  },
+  "settings.archive_project_format": {
+    "en": "Archive in job-ready (project) format by default: keep raw project paths instead of named folders per dataset",
+    "fr": "Archiver au format projet (prêt pour CLI) par défaut : conserver les chemins bruts du projet plutôt qu'un dossier nommé par jeu de données",
+    "es": "Archivar en formato de proyecto (listo para CLI) por defecto: conservar las rutas del proyecto en lugar de una carpeta por conjunto de datos",
+    "pt": "Arquivar no formato de projeto (pronto para CLI) por padrão: manter os caminhos do projeto em vez de uma pasta nomeada por conjunto de dados"
   },
   "settings.creator_cache": {
     "en": "Project Creator cache",
