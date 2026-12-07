@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Api } from "../generated/types";
-import { EMPTY, incompleteRuns, selectedDatasets, selectedKeys, selectedRuns, tagChanges, updateData } from "./data-document";
+import { EMPTY, incompleteRuns, missingJobKeys, selectedDatasets, selectedKeys, selectedRuns, tagChanges, updateData } from "./data-document";
 
 const datasets = [
   { id: 1, tags: ["demo"] },
@@ -64,5 +64,25 @@ describe("data document", () => {
   it("never selects a hidden row", () => {
     const chosen = updateData(EMPTY, { type: "select", run: null, keys: ["d1", "d2"] });
     expect(selectedKeys(chosen, ["d2", "d3"], null)).toEqual(["d2"]);
+  });
+
+  it("finds missing job and input keys for job-ready archives", () => {
+    const allDatasets = [
+      { id: 1, tags: ["dem"], origin: { type: "import", source: "dem.tif" } },
+      { id: 2, tags: ["base"], origin: { type: "import", source: "lc.tif" } },
+      { id: 5, tags: ["demo"], origin: { type: "run", run: 3, file: "travel_time_seconds.tif" } },
+    ] as Api.Dataset[];
+    const runs = [
+      { id: 3, inputs: [1, 2], datasets: [5] },
+      { id: 4, inputs: [1, 99], datasets: [] },
+    ] as Api.RunRecord[];
+    // Selected job missing inputs.
+    expect(missingJobKeys(["j3", "d1"], allDatasets, runs)).toEqual({ keys: ["d2"], unavailable: 0 });
+    // Selected run output missing its job and inputs.
+    expect(missingJobKeys(["d5"], allDatasets, runs)).toEqual({ keys: ["j3", "d1", "d2"], unavailable: 0 });
+    // Already complete.
+    expect(missingJobKeys(["j3", "d1", "d2", "d5"], allDatasets, runs)).toEqual({ keys: [], unavailable: 0 });
+    // Deleted input is counted as unavailable, never added.
+    expect(missingJobKeys(["j4"], allDatasets, runs)).toEqual({ keys: ["d1"], unavailable: 1 });
   });
 });

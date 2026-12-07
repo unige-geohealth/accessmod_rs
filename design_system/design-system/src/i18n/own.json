@@ -1175,6 +1175,12 @@
     "es": "Formato de proyecto (listo para CLI) activo en Configuración: los archivos conservan las rutas del proyecto para la reproducción CLI.",
     "pt": "Formato de projeto (pronto para CLI) ativo nas Configurações: os arquivos mantêm os caminhos do projeto para repetição CLI."
   },
+  "data.archive_select_missing": {
+    "en": "Auto select missing job files",
+    "fr": "Sélectionner automatiquement les fichiers manquants du job",
+    "es": "Seleccionar automáticamente los archivos faltantes del trabajo",
+    "pt": "Selecionar automaticamente os arquivos ausentes do trabalho"
+  },
   "analysis.output_ok": {
     "en": "ok",
     "fr": "ok",

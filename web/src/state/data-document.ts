@@ -101,3 +101,46 @@ export function selectedDatasets(keys: readonly string[], datasets: readonly Api
   const ids = new Set(datasetIds(keys));
   return datasets.filter((d) => ids.has(d.id));
 }
+
+/**
+ * Row keys missing from `selected` to make every selected job — and the job
+ * behind every selected run output — replayable from an archive.
+ */
+export function missingJobKeys(
+  selected: readonly string[],
+  datasets: readonly Api.Dataset[],
+  runs: readonly Api.RunRecord[],
+): { keys: string[]; unavailable: number } {
+  const chosen = new Set(selected);
+  const existingDatasets = new Set(datasets.map((d) => d.id));
+  const byDataset = new Map(datasets.map((d) => [d.id, d]));
+  const byRun = new Map(runs.map((r) => [r.id, r]));
+  const added: string[] = [];
+  const add = (key: string) => {
+    if (!chosen.has(key)) {
+      chosen.add(key);
+      added.push(key);
+    }
+  };
+
+  const runIds = new Set<number>(selectedRuns(selected));
+  for (const id of datasetIds(selected)) {
+    const d = byDataset.get(id);
+    if (d?.origin?.type === "run" && byRun.has(d.origin.run)) {
+      runIds.add(d.origin.run);
+      add(jobRowKey(d.origin.run));
+    }
+  }
+
+  let unavailable = 0;
+  for (const runId of runIds) {
+    const run = byRun.get(runId);
+    if (!run) continue;
+    for (const inputId of run.inputs) {
+      if (existingDatasets.has(inputId)) add(datasetKey(inputId));
+      else unavailable++;
+    }
+  }
+
+  return { keys: added, unavailable };
+}

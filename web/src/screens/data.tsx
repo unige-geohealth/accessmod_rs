@@ -40,6 +40,7 @@ import {
   type DataMessage,
   EMPTY,
   incompleteRuns,
+  missingJobKeys,
   selectedDatasets,
   selectedKeys,
   selectedRuns,
@@ -90,6 +91,16 @@ export function DataScreen({ route, project }: { route: Route; project: string }
   );
 
   const setFilter = (next: DataFilter) => navigate({ ...route, query: filterToQuery(next) });
+  const visibleKeys = useMemo(() => new Set(rows.map((r) => r.key)), [rows]);
+  const selectMissing = (added: readonly string[]) => {
+    const next = [...selected, ...added];
+    if (added.some((k) => !visibleKeys.has(k))) {
+      setFilter({ type: "all", text: "", tags: "", run: null });
+      dispatch({ type: "select", run: null, keys: next });
+    } else {
+      dispatch({ type: "select", run: filter.run, keys: next });
+    }
+  };
 
   return (
     <Columns
@@ -111,7 +122,16 @@ export function DataScreen({ route, project }: { route: Route; project: string }
               value: "archive",
               icon: "archive",
               title: "data_archive_data",
-              content: <ArchivePanel project={project} selected={selected} datasets={list ?? []} runs={finished} label={label} />,
+              content: (
+                <ArchivePanel
+                  project={project}
+                  selected={selected}
+                  datasets={list ?? []}
+                  runs={finished}
+                  label={label}
+                  onSelectMissing={selectMissing}
+                />
+              ),
             },
             {
               value: "delete",
@@ -267,12 +287,14 @@ function ArchivePanel({
   datasets,
   runs,
   label,
+  onSelectMissing,
 }: {
   project: string;
   selected: readonly string[];
   datasets: readonly Api.Dataset[];
   runs: readonly Api.RunRecord[];
   label: (dataset: Api.Dataset) => string;
+  onSelectMissing: (keys: readonly string[]) => void;
 }) {
   const { t } = useI18n();
   const f = useFmt();
@@ -285,6 +307,8 @@ function ArchivePanel({
   const chosenDatasets = selectedDatasets(selected, datasets);
   const chosenRuns = selectedRuns(selected).filter((id) => runs.some((r) => r.id === id));
   const incomplete = incompleteRuns(selected, runs);
+  const missing = missingJobKeys(selected, datasets, runs);
+  const jobLabel = (r: Api.RunRecord) => (r.tags.length > 0 ? `${analysisLabel(t, r.analysis)} [${r.tags.join(" ")}]` : analysisLabel(t, r.analysis));
   // The archive shown: the one picked if it still exists, else the newest.
   const current = archives.find((a) => a.name === chosen) ?? archives[0];
   const act = async (action: () => Promise<string | null>) => {
@@ -354,7 +378,10 @@ function ArchivePanel({
         </ul>
       )}
       {incomplete.length > 0 && (
-        <MessageList messages={[{ kind: "info", text: f("data.archive_incomplete", incomplete.map((r) => `#${r.id}`).join(", ")) }]} />
+        <MessageList messages={[{ kind: "info", text: f("data.archive_incomplete", incomplete.map(jobLabel).join(", ")) }]} />
+      )}
+      {projectFormat && missing.keys.length > 0 && (
+        <AmButton block k="data.archive_select_missing" disabled={busy || creating} onClick={() => onSelectMissing(missing.keys)} />
       )}
       <AmButton block k="data_archive_create" disabled={busy || creating || chosenDatasets.length + chosenRuns.length === 0} onClick={() => void create()} />
       <TransferStatus transfer={creation.state} />
