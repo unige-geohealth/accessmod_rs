@@ -57,10 +57,10 @@ struct Server {
 }
 
 fn server(local_paths: bool) -> Server {
-    server_with(local_paths, accessmod_server::DEFAULT_UPLOAD_LIMIT)
+    server_with(local_paths, Some(accessmod_server::DEFAULT_UPLOAD_LIMIT))
 }
 
-fn server_with(local_paths: bool, upload_limit: u64) -> Server {
+fn server_with(local_paths: bool, upload_limit: Option<u64>) -> Server {
     let dir = tempfile::tempdir().expect("tempdir");
     sources(dir.path());
     let state = state_on(dir.path(), local_paths, upload_limit, false);
@@ -70,7 +70,7 @@ fn server_with(local_paths: bool, upload_limit: u64) -> Server {
 
 /// A server on the data directory of `dir`, building the demo project in
 /// a new one when `demo`.
-fn state_on(dir: &Path, local_paths: bool, upload_limit: u64, demo: bool) -> AppState {
+fn state_on(dir: &Path, local_paths: bool, upload_limit: Option<u64>, demo: bool) -> AppState {
     AppState::new(Config {
         data_dir: dir.join("data"),
         settings: settings(64 << 20, 1),
@@ -88,7 +88,7 @@ impl Server {
         let state = state_on(
             self.dir.path(),
             true,
-            accessmod_server::DEFAULT_UPLOAD_LIMIT,
+            Some(accessmod_server::DEFAULT_UPLOAD_LIMIT),
             demo,
         );
         let app = router(state.clone(), None);
@@ -886,7 +886,16 @@ async fn project_names_are_unique() {
 
 #[tokio::test]
 async fn uploads_are_confined_and_bounded() {
-    let s = server_with(false, 1024);
+    let s = server_with(false, Some(1024));
+    let (status, limits) = s.call("GET", "/api/uploads/limits", None).await;
+    assert_eq!(status, StatusCode::OK, "{limits}");
+    assert_eq!(limits["max_bytes"], 1024);
+    assert!(limits["free_disk_bytes"].as_u64().is_some_and(|b| b > 0));
+    let unlimited = server_with(true, None);
+    let (status, limits) = unlimited.call("GET", "/api/uploads/limits", None).await;
+    assert_eq!(status, StatusCode::OK, "{limits}");
+    assert!(limits["max_bytes"].is_null());
+    assert!(limits["free_disk_bytes"].as_u64().is_some_and(|b| b > 0));
     for name in ["../x.tif", "a/b.tif", ".owner", ""] {
         let (status, body) = s.upload(&[(name, b"x".to_vec())]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}: {body}");
@@ -1048,7 +1057,7 @@ async fn a_removal_spares_a_project_made_again_in_its_place() {
     let state = state_on(
         dir.path(),
         true,
-        accessmod_server::DEFAULT_UPLOAD_LIMIT,
+        Some(accessmod_server::DEFAULT_UPLOAD_LIMIT),
         true,
     );
     let app = router(state.clone(), None);
@@ -1071,7 +1080,7 @@ async fn the_demo_project_is_built_once_and_reset_on_demand() {
     let state = state_on(
         dir.path(),
         true,
-        accessmod_server::DEFAULT_UPLOAD_LIMIT,
+        Some(accessmod_server::DEFAULT_UPLOAD_LIMIT),
         true,
     );
     let app = router(state.clone(), None);

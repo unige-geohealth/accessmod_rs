@@ -35,15 +35,29 @@ pub fn default_memory_budget() -> u64 {
 }
 
 /// Free space of the filesystem holding `path`, bytes, if known.
+/// Walks up ancestors when `path` does not exist yet, and strips Windows
+/// verbatim prefixes (`\\?\`) so `canonicalize()` matches `sysinfo` mount
+/// points (`C:\`).
 pub fn free_disk(path: &Path) -> Option<u64> {
-    let path = path.canonicalize().ok()?;
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let canonical = existing.canonicalize().ok()?;
+    let target = strip_verbatim(&canonical);
     let disks = Disks::new_with_refreshed_list();
     disks
         .list()
         .iter()
-        .filter(|d| path.starts_with(d.mount_point()))
+        .filter(|d| target.starts_with(strip_verbatim(d.mount_point())))
         .max_by_key(|d| d.mount_point().as_os_str().len())
         .map(|d| d.available_space())
+}
+
+/// Strip the Windows verbatim path prefix (`\\?\`) so canonical paths match
+/// plain drive mount points (`C:\`). No-op on Unix or non-verbatim paths.
+fn strip_verbatim(path: &Path) -> &Path {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC\\") => Path::new(rest),
+        _ => path,
+    }
 }
 
 /// Logical CPUs available to this process.
@@ -140,6 +154,22 @@ mod tests {
         assert_eq!(parse_size("x"), None);
         assert_eq!(parse_size("0"), None);
         assert_eq!(parse_size("5Q"), None);
+    }
+
+    #[test]
+    fn strip_verbatim_handles_windows_prefix() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\Users\demo")),
+            Path::new(r"C:\Users\demo")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share")),
+            Path::new(r"\\?\UNC\server\share")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new("/tmp/data")),
+            Path::new("/tmp/data")
+        );
     }
 
     #[test]

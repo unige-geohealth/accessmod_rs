@@ -146,6 +146,10 @@ fn types() -> Vec<(&'static str, Value)> {
         ),
         ("principal", schema::<accessmod_server::auth::Principal>()),
         ("upload", schema::<accessmod_server::uploads::Upload>()),
+        (
+            "upload-limits",
+            schema::<accessmod_server::uploads::UploadLimits>(),
+        ),
         ("settings", schema::<accessmod_server::settings::Settings>()),
         // Parameters of the commands the client sends.
         (

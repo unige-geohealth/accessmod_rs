@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Response of `GET /api/uploads/limits`: server upload limit and current\nfree disk space on the data directory, so the client can check file sizes\nbefore sending them.",
+  "properties": {
+    "free_disk_bytes": {
+      "description": "Free space on the filesystem holding the data directory, bytes, if\nknown.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_bytes": {
+      "description": "Configured hard limit for one upload, bytes (`None` when bounded only\nby free disk space).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "title": "UploadLimits",
+  "type": "object"
+}

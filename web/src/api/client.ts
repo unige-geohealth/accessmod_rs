@@ -191,6 +191,9 @@ export const api = {
   command: <K extends keyof Commands>(id: K, params: Commands[K][0]) =>
     request<Commands[K][1]>("POST", `/api/commands/${id}`, params),
 
+  /** `GET /api/uploads/limits`: server upload cap and live free disk space. */
+  uploadLimits: (signal?: AbortSignal) => request<Api.UploadLimits>("GET", "/api/uploads/limits", undefined, signal),
+
   /**
    * `POST /api/uploads`: the files as one multipart upload. XMLHttpRequest,
    * since fetch reports no upload progress; `onProgress` gets 0 to 1.

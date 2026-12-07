@@ -7,6 +7,7 @@ import { api, issuesOf } from "../api/client";
 import type { TaskRef } from "../api/tasks";
 import type { Api } from "../generated/types";
 import { jobPanel } from "./job-panel";
+import { byteSize } from "./size";
 
 export type Transfer =
   | { state: "idle" }
@@ -53,6 +54,30 @@ let uploads = 0;
 
 export const busy = (t: Transfer) => t.state === "uploading" || t.state === "processing";
 
+export type UploadCheck =
+  | { kind: "limit"; total: number; limit: number }
+  | { kind: "disk"; total: number; required: number; free: number };
+
+/**
+ * Pre-flight check of a file selection against the server's upload limit and
+ * free disk space (staging + unpacking/importing requires roughly 2x the size).
+ */
+export function checkUpload(totalBytes: number, limits: Api.UploadLimits): UploadCheck | null {
+  if (limits.max_bytes != null && totalBytes > limits.max_bytes) {
+    return { kind: "limit", total: totalBytes, limit: limits.max_bytes };
+  }
+  const required = totalBytes * 2;
+  if (limits.free_disk_bytes != null && required > limits.free_disk_bytes) {
+    return { kind: "disk", total: totalBytes, required, free: limits.free_disk_bytes };
+  }
+  return null;
+}
+
+function formatMessage(template: string, ...args: string[]): string {
+  let i = 0;
+  return template.replace(/%s/g, () => args[i++] ?? "");
+}
+
 /**
  * A transfer and the function starting one: upload `files`, then run
  * `command` on the upload; it tells `queued` the task it queued (whose
@@ -62,6 +87,24 @@ export function useTransfer() {
   const { t } = useI18n();
   const [state, dispatch] = useReducer(updateTransfer, IDLE);
   const start = useCallback(async (files: File[], command: (upload: Api.Upload, queued: (task: TaskRef) => void) => Promise<unknown>) => {
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    if (totalBytes > 0) {
+      try {
+        const limits = await api.uploadLimits();
+        const refusal = checkUpload(totalBytes, limits);
+        if (refusal !== null) {
+          const message =
+            refusal.kind === "limit"
+              ? formatMessage(t("upload.exceeds_limit"), byteSize(refusal.total), byteSize(refusal.limit))
+              : formatMessage(t("upload.insufficient_disk"), byteSize(refusal.free), byteSize(refusal.required), byteSize(refusal.total));
+          dispatch({ type: "start" });
+          dispatch({ type: "failed", issues: [message] });
+          return;
+        }
+      } catch {
+        // Fall through to the upload itself if the pre-flight probe fails.
+      }
+    }
     dispatch({ type: "start" });
     // The upload and then its job show in the job panel too.
     const number = ++uploads;

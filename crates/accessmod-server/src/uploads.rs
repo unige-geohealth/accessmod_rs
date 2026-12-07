@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::extract::{Multipart, State};
+use axum::http::HeaderMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -59,6 +60,49 @@ pub struct Upload {
     pub files: Vec<String>,
 }
 
+/// Response of `GET /api/uploads/limits`: server upload limit and current
+/// free disk space on the data directory, so the client can check file sizes
+/// before sending them.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct UploadLimits {
+    /// Configured hard limit for one upload, bytes (`None` when bounded only
+    /// by free disk space).
+    pub max_bytes: Option<u64>,
+    /// Free space on the filesystem holding the data directory, bytes, if
+    /// known.
+    pub free_disk_bytes: Option<u64>,
+}
+
+/// Multipart envelope slack when checking `Content-Length` upfront (far more
+/// than [`MAX_FILES`] part headers need).
+const ENVELOPE_SLACK: u64 = 1 << 20;
+
+/// Format `bytes` as MiB or GiB for user-facing error messages.
+fn format_bytes(bytes: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
+    if bytes >= GIB {
+        format!("{:.1} GiB", bytes as f64 / GIB as f64)
+    } else if bytes >= MIB {
+        format!("{} MiB", bytes.div_ceil(MIB))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// `GET /api/uploads/limits`: live upload limit and free disk space.
+pub async fn limits(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<UploadLimits>> {
+    principal.authorize(Requirement::User, None)?;
+    let free_disk_bytes = accessmod_io::resources::free_disk(&state.config().data_dir);
+    Ok(Json(UploadLimits {
+        max_bytes: state.config().upload_limit,
+        free_disk_bytes,
+    }))
+}
+
 /// A file resolved from a [`FileSource`], and the upload to remove once the
 /// command has succeeded.
 #[derive(Debug)]
@@ -97,26 +141,62 @@ fn lock(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
 pub async fn upload(
     State(state): State<AppState>,
     principal: Principal,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> ApiResult<Json<Upload>> {
     principal.authorize(Requirement::User, None)?;
     let root = state.uploads_dir();
     purge(&root, MAX_AGE);
+    let limit = state.config().upload_limit;
+    let free_disk = accessmod_io::resources::free_disk(&state.config().data_dir);
+    // Staging an upload + unpacking/importing it needs roughly twice its size.
+    let disk_budget = free_disk.map(|free| free / 2);
+    if let Some(content_length) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if let Some(max) = limit
+            && content_length > max.saturating_add(ENVELOPE_SLACK)
+        {
+            tracing::warn!(
+                user = %principal.user,
+                content_length,
+                limit = max,
+                "upload rejected: Content-Length exceeds upload limit"
+            );
+            return Err(ApiError::BadRequest(format!(
+                "the upload ({}) exceeds the server limit of {}",
+                format_bytes(content_length),
+                format_bytes(max)
+            )));
+        }
+        if let Some(budget) = disk_budget
+            && content_length > budget.saturating_add(ENVELOPE_SLACK)
+        {
+            let free = free_disk.unwrap_or(0);
+            tracing::warn!(
+                user = %principal.user,
+                content_length,
+                free_disk = free,
+                "upload rejected: insufficient free disk space"
+            );
+            return Err(ApiError::BadRequest(format!(
+                "not enough free disk space on the server ({} available, about {} needed)",
+                format_bytes(free),
+                format_bytes(content_length.saturating_mul(2))
+            )));
+        }
+    }
     let id = new_id();
     let dir = root.join(&id);
     tokio::fs::create_dir_all(&dir)
         .await
         .map_err(|e| ApiError::Internal(format!("cannot create an upload: {e}")))?;
-    match receive(
-        &mut multipart,
-        &dir,
-        &principal,
-        state.config().upload_limit,
-    )
-    .await
-    {
+    match receive(&mut multipart, &dir, &principal, limit, free_disk).await {
         Ok(files) => Ok(Json(Upload { id, files })),
         Err(error) => {
+            tracing::warn!(user = %principal.user, upload = %id, "upload failed: {error}");
             remove(&dir);
             Err(error)
         }
@@ -127,7 +207,8 @@ async fn receive(
     multipart: &mut Multipart,
     dir: &Path,
     principal: &Principal,
-    limit: u64,
+    limit: Option<u64>,
+    free_disk: Option<u64>,
 ) -> ApiResult<Vec<String>> {
     tokio::fs::write(dir.join(OWNER_FILE), principal.user.as_bytes())
         .await
@@ -139,6 +220,7 @@ async fn receive(
         .ok_or_else(|| ApiError::Internal("cannot lock a new upload".into()))?;
     let mut files = Vec::new();
     let mut total: u64 = 0;
+    let disk_budget = free_disk.map(|free| free / 2);
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -166,10 +248,21 @@ async fn receive(
             .map_err(|e| ApiError::BadRequest(format!("upload interrupted: {e}")))?
         {
             total = total.saturating_add(chunk.len() as u64);
-            if total > limit {
+            if let Some(max) = limit
+                && total > max
+            {
                 return Err(ApiError::BadRequest(format!(
-                    "the upload exceeds {} MiB",
-                    limit >> 20
+                    "the upload exceeds the server limit of {}",
+                    format_bytes(max)
+                )));
+            }
+            if let Some(budget) = disk_budget
+                && total > budget
+            {
+                let free = free_disk.unwrap_or(0);
+                return Err(ApiError::BadRequest(format!(
+                    "not enough free disk space on the server ({} available)",
+                    format_bytes(free)
                 )));
             }
             out.write_all(&chunk)

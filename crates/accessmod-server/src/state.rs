@@ -18,8 +18,10 @@ pub const PROJECTS_DIR: &str = "projects";
 /// another project.
 pub const DEMO_SLUG: &str = "demo";
 
-/// Default of [`Config::upload_limit`]: 4 GiB.
-pub const DEFAULT_UPLOAD_LIMIT: u64 = 4 << 30;
+/// Default of [`Config::upload_limit`] on a non-loopback network server:
+/// 16 GiB. Loopback (desktop) servers default to `None` (bounded by free
+/// disk space).
+pub const DEFAULT_UPLOAD_LIMIT: u64 = 16 << 30;
 
 /// Server configuration.
 #[derive(Debug, Clone)]
@@ -31,8 +33,9 @@ pub struct Config {
     /// Whether requests may name files on the server's disk (desktop: the
     /// user's own files). A country server takes uploads instead.
     pub local_paths: bool,
-    /// Bytes one upload may hold ([`DEFAULT_UPLOAD_LIMIT`]).
-    pub upload_limit: u64,
+    /// Maximum bytes one upload may hold; `None` means no fixed cap
+    /// (bounded by available disk space).
+    pub upload_limit: Option<u64>,
     /// Build the demo project when the data directory has no projects
     /// directory yet (a new installation).
     pub demo: bool,

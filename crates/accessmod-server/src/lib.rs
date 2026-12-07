@@ -47,11 +47,9 @@ pub use state::{AppState, Config, DEFAULT_UPLOAD_LIMIT};
 
 /// The API routes, and the front end from `web_dir` when given.
 pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
-    // Uploads stream to disk and count their file bytes against the limit;
-    // the body adds part headers and boundaries (1 MiB is far more than
-    // `MAX_FILES` parts need). Other bodies keep axum's default limit.
-    let upload_limit =
-        usize::try_from(state.config().upload_limit.saturating_add(1 << 20)).unwrap_or(usize::MAX);
+    // Uploads stream to disk and enforce their configured limit and available
+    // disk space inside `uploads::upload` (with structured JSON errors and
+    // server logs). Other bodies keep axum's default limit.
     let api = Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/session", get(routes::session))
@@ -65,9 +63,10 @@ pub fn router(state: AppState, web_dir: Option<PathBuf>) -> Router {
         .route("/api/queue", get(routes::queue))
         .route("/api/operations", get(routes::operations))
         .route("/api/basemap", get(maps::basemap))
+        .route("/api/uploads/limits", get(uploads::limits))
         .route(
             "/api/uploads",
-            post(uploads::upload).layer(DefaultBodyLimit::max(upload_limit)),
+            post(uploads::upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/projects", get(routes::projects))
         .route("/api/projects/{project}", get(routes::project))

@@ -36,6 +36,11 @@ pub struct Args {
     /// trusted network only.
     #[arg(long)]
     pub insecure_network: bool,
+    /// Maximum size of one upload (e.g. `16G`, `50G`, or `unlimited`).
+    /// Defaults to unlimited (bounded by free disk space) on loopback, and
+    /// 16 GiB on a network address.
+    #[arg(long, value_name = "SIZE")]
+    pub upload_limit: Option<String>,
     /// Run for a parent application (the desktop window): read a session
     /// token from the first line of stdin and require it, print
     /// `{"url": …}` on stdout once listening, and stop when stdin closes.
@@ -113,11 +118,27 @@ pub fn run(args: Args) -> Result<(), Failure> {
         loopback_host: args.host.is_loopback(),
         token,
     };
+    let upload_limit = match args.upload_limit.as_deref() {
+        Some(raw) if raw.eq_ignore_ascii_case("unlimited") || raw.eq_ignore_ascii_case("none") => {
+            None
+        }
+        Some(raw) => match accessmod_io::resources::parse_size(raw) {
+            Some(bytes) => Some(bytes),
+            None => {
+                eprintln!(
+                    "error: invalid --upload-limit {raw:?}: expected a size like 16G or 'unlimited'"
+                );
+                return Err(Failure { code: 2 });
+            }
+        },
+        None if args.host.is_loopback() => None,
+        None => Some(accessmod_server::DEFAULT_UPLOAD_LIMIT),
+    };
     let state = AppState::new(Config {
         data_dir: data_dir.clone(),
         settings,
         local_paths,
-        upload_limit: accessmod_server::DEFAULT_UPLOAD_LIMIT,
+        upload_limit,
         demo: true,
         maptiler_key: maptiler_key(),
     })

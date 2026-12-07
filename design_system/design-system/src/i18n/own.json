@@ -1181,6 +1181,18 @@
     "es": "Seleccionar automáticamente los archivos faltantes del trabajo",
     "pt": "Selecionar automaticamente os arquivos ausentes do trabalho"
   },
+  "upload.exceeds_limit": {
+    "en": "Selected files (%s) exceed the server upload limit (%s).",
+    "fr": "Les fichiers sélectionnés (%s) dépassent la limite d'envoi du serveur (%s).",
+    "es": "Los archivos seleccionados (%s) superan el límite de carga del servidor (%s).",
+    "pt": "Os arquivos selecionados (%s) excedem o limite de envio do servidor (%s)."
+  },
+  "upload.insufficient_disk": {
+    "en": "Not enough free disk space on the server: %s available, about %s needed to upload and unpack %s.",
+    "fr": "Espace disque insuffisant sur le serveur : %s disponible, environ %s nécessaire pour envoyer et décompresser %s.",
+    "es": "Espacio en disco insuficiente en el servidor: %s disponible, se necesitan aproximadamente %s para subir y descomprimir %s.",
+    "pt": "Espaço em disco insuficiente no servidor: %s disponível, cerca de %s necessário para enviar e descompactar %s."
+  },
   "analysis.output_ok": {
     "en": "ok",
     "fr": "ok",
