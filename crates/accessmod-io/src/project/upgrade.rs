@@ -192,34 +192,11 @@ pub(super) fn from_v4(tx: &Transaction<'_>, path: &Path, schema: &str, kept: &Ke
             .map_err(sql)?;
     }
     tx.execute_batch(schema).map_err(sql)?;
-    let named = |n: &str| Some(n.trim().to_owned()).filter(|n| !n.is_empty());
-    let name = meta
-        .get("name")
-        .and_then(|n| named(n))
-        .or_else(|| root.file_name().and_then(|n| n.to_str()).and_then(named))
-        .unwrap_or_else(|| "project".to_owned());
-    tx.execute(
-        "INSERT INTO project (id, name, description, created, instance, demo, creator, dem)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            name,
-            meta.get("description").map_or("", String::as_str),
-            meta.get("created")
-                .and_then(|c| c.parse::<i64>().ok())
-                .unwrap_or(0),
-            meta.get("instance")
-                .filter(|i| !i.is_empty())
-                .cloned()
-                .unwrap_or_else(super::fresh_instance),
-            meta.get("demo").is_some_and(|d| d == "1"),
-            meta.get("creator").filter(|c| !c.is_empty()),
-            meta.get("dem").and_then(|d| d.parse::<i64>().ok()),
-        ],
-    )
-    .map_err(sql)?;
 
     // Schema 4 left an analysis run's directory and a finished run's time
-    // to the code; schema 5 holds them.
+    // to the code; schema 5 holds them. Populate runs and datasets before
+    // `project` (whose `dem` references `datasets(id)`), so foreign keys
+    // hold at every step even when SQLite enforces them by default.
     tx.execute_batch(
         "INSERT INTO runs (id, kind, analysis, tags, job, status, output_dir, overwrite,
             outcome, error, result, started, finished)
@@ -245,6 +222,31 @@ pub(super) fn from_v4(tx: &Transaction<'_>, path: &Path, schema: &str, kept: &Ke
          WHERE d.sha256 IS NOT NULL AND d.bytes IS NOT NULL;
          INSERT INTO jobs (id, analysis, name, document, revision, updated)
          SELECT id, analysis, name, document, revision, updated FROM v4_jobs ORDER BY id;",
+    )
+    .map_err(sql)?;
+    let named = |n: &str| Some(n.trim().to_owned()).filter(|n| !n.is_empty());
+    let name = meta
+        .get("name")
+        .and_then(|n| named(n))
+        .or_else(|| root.file_name().and_then(|n| n.to_str()).and_then(named))
+        .unwrap_or_else(|| "project".to_owned());
+    tx.execute(
+        "INSERT INTO project (id, name, description, created, instance, demo, creator, dem)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            name,
+            meta.get("description").map_or("", String::as_str),
+            meta.get("created")
+                .and_then(|c| c.parse::<i64>().ok())
+                .unwrap_or(0),
+            meta.get("instance")
+                .filter(|i| !i.is_empty())
+                .cloned()
+                .unwrap_or_else(super::fresh_instance),
+            meta.get("demo").is_some_and(|d| d == "1"),
+            meta.get("creator").filter(|c| !c.is_empty()),
+            meta.get("dem").and_then(|d| d.parse::<i64>().ok()),
+        ],
     )
     .map_err(sql)?;
     let pinned: i64 = tx

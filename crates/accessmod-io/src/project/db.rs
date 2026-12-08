@@ -214,6 +214,8 @@ pub fn open(path: &Path, create: bool) -> Result<Connection> {
     // project may come from a file.
     db.pragma_update(None, "trusted_schema", "OFF")
         .map_err(Error::database(path))?;
+    db.pragma_update(None, "foreign_keys", "ON")
+        .map_err(Error::database(path))?;
     if create {
         // A database being created is nobody else's yet.
         let tx = db.transaction().map_err(Error::database(path))?;
@@ -228,8 +230,6 @@ pub fn open(path: &Path, create: bool) -> Result<Connection> {
         check_schema(&db, path)?;
     }
     db.pragma_update(None, "journal_mode", "WAL")
-        .map_err(Error::database(path))?;
-    db.pragma_update(None, "foreign_keys", "ON")
         .map_err(Error::database(path))?;
     Ok(db)
 }
