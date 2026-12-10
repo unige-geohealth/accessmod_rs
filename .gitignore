@@ -12,6 +12,7 @@ _shared/
 _oracle/
 _demo_live/
 _am5/
+_out/
 tests/_output/
 *.tif.aux.xml
 
