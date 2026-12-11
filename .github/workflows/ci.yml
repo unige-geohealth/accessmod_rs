@@ -6,7 +6,13 @@ name: ci
 
 on:
   push:
+    paths-ignore:
+      - "manual/**"
+      - "site/**"
   pull_request:
+    paths-ignore:
+      - "manual/**"
+      - "site/**"
 
 concurrency:
   group: ci-${{ github.ref }}

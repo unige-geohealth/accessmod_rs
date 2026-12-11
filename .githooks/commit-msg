@@ -1,0 +1,43 @@
+#!/bin/sh
+# Enforce one-line Conventional Commits (AGENTS.md, "Commits").
+set -e
+
+msg_file=$1
+[ -f "$msg_file" ] || exit 0
+
+# Drop git commit -v scissors section, comment lines, and trailing blank lines.
+cleaned=$(
+	sed '/^# ------------------------ >8 ------------------------$/,$d' "$msg_file" |
+		sed '/^#/d' |
+		awk '
+			{ lines[NR] = $0 }
+			NF > 0 { last = NR }
+			END { for (i = 1; i <= last; i++) print lines[i] }
+		'
+)
+
+if [ -z "$cleaned" ]; then
+	echo "commit-msg: empty commit message" >&2
+	exit 1
+fi
+
+line_count=$(printf '%s\n' "$cleaned" | wc -l | tr -d ' ')
+if [ "$line_count" -gt 1 ]; then
+	cat >&2 <<'EOF'
+commit-msg: commit message must be a single line (no body, no trailers).
+Example: docs(manual): clarify referral travel time
+EOF
+	exit 1
+fi
+
+if ! printf '%s\n' "$cleaned" | grep -Eq '^((feat|fix|refactor|perf|test|docs|chore|ci)(\([a-z0-9._/-]+\))?: .+|Revert ".+")$'; then
+	cat >&2 <<'EOF'
+commit-msg: use a one-line Conventional Commit: <type>(<optional-scope>): <summary>
+Types: feat, fix, refactor, perf, test, docs, chore, ci
+Examples:
+  docs(manual): clarify referral travel time
+  fix(site): update download link
+  chore: update dependencies
+EOF
+	exit 1
+fi

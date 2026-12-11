@@ -67,6 +67,9 @@ Code style, Rust and TypeScript, is in [`STYLE.md`](STYLE.md).
 - **One line only. No body. No `Co-Authored-By` or any other trailer.**
 - Commit only what the change needs; never commit `_oracle/`, `_am5/`,
   `_shared/` or `target/`.
+- Local Git hooks in `.githooks/` (activated by `npm ci` via
+  `core.hooksPath`) enforce the commit format and run path-scoped checks
+  before pushing; never bypass them with `--no-verify`.
 
 ## Agents
 
@@ -389,6 +392,9 @@ Things learned the hard way; check here before re-investigating.
 ## Branches and releases
 
 - `main` always builds and passes all checks.
+- Keep `main` linear: sync with `git pull --rebase` (`git config pull.rebase true`),
+  never force-push `main`, and run the checks matching the directories
+  changed before pushing.
 - Short-lived feature branches merged into `main`.
 - Releases are tag-driven (`vX.Y.Z`); versioning is independent from
   AccessMod 5.

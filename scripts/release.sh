@@ -134,6 +134,11 @@ if [ "$dry" -eq 1 ]; then
 	exit 0
 fi
 
+# Re-check origin/main after the gates: abort cleanly if a commit landed in the meantime.
+git fetch -q origin main --tags
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] ||
+	fail "origin/main moved during the gates; run 'git pull --rebase' and re-run release"
+
 # The version lives in the Cargo workspace, the desktop crate, the two
 # npm packages and the engine version the R package installs; a version
 # already set (e.g. by hand for the first release)
@@ -161,7 +166,7 @@ fi
 grep -qxF "Config/accessmod/engine: $version" r/DESCRIPTION || fail "r/DESCRIPTION does not pin the engine $version (Config/accessmod/engine)"
 
 git tag -a "$tag" -m "AccessMod $version"
-git push -q origin main "$tag"
+ACCESSMOD_RELEASE_GATES_DONE=1 git push -q origin main "$tag"
 echo "release: pushed $tag"
 
 cargo clean -q --profile dev

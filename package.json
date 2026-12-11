@@ -13,6 +13,7 @@
     "site"
   ],
   "scripts": {
+    "prepare": "[ -e .git ] && git config core.hooksPath .githooks || true",
     "dev": "sh scripts/dev.sh",
     "dev:server": "sh scripts/dev-server.sh",
     "dev:web": "npm -w @accessmod/web run dev",

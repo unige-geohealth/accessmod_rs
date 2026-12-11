@@ -1,0 +1,126 @@
+#!/bin/sh
+# Path-scoped pre-push guardrails: protect main history, block forbidden files,
+# and run only the checks matching the directories changed.
+set -e
+
+cd "$(git rev-parse --show-toplevel)"
+
+is_zero() {
+	printf '%s\n' "$1" | grep -Eq '^0+$'
+}
+
+changed_file=$(mktemp)
+trap 'rm -f "$changed_file"' EXIT
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ -n "$local_ref" ] || continue
+
+	# Protect main against deletion and force-pushes.
+	if [ "$remote_ref" = "refs/heads/main" ]; then
+		if is_zero "$local_sha"; then
+			echo "pre-push: refusing to delete main" >&2
+			exit 1
+		fi
+		if ! is_zero "$remote_sha"; then
+			if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+				echo "pre-push: refusing non-fast-forward (force) push to main" >&2
+				echo "pre-push: run 'git pull --rebase origin main' and push again" >&2
+				exit 1
+			fi
+		fi
+	fi
+
+	# Only inspect branch commits (tags reuse commits already checked).
+	case "$local_ref" in
+	refs/heads/*) ;;
+	*) continue ;;
+	esac
+
+	is_zero "$local_sha" && continue
+
+	if ! is_zero "$remote_sha"; then
+		git diff --name-only "$remote_sha" "$local_sha" >>"$changed_file"
+	elif git rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+		base=$(git merge-base refs/remotes/origin/main "$local_sha" || true)
+		if [ -n "$base" ]; then
+			git diff --name-only "$base" "$local_sha" >>"$changed_file"
+		else
+			git diff-tree --no-commit-id --name-only -r "$local_sha" >>"$changed_file"
+		fi
+	else
+		git diff-tree --no-commit-id --name-only -r "$local_sha" >>"$changed_file"
+	fi
+done
+
+changed=$(sort -u "$changed_file")
+[ -n "$changed" ] || exit 0
+
+# Block forbidden or generated paths if accidentally tracked.
+forbidden=$(printf '%s\n' "$changed" | grep -E '^(_oracle|_am5|_shared|target|manual/dist|site/dist|web/dist)/|^\.env$' || true)
+if [ -n "$forbidden" ]; then
+	echo "pre-push: refusing to push forbidden or generated files:" >&2
+	printf '  %s\n' $forbidden >&2
+	exit 1
+fi
+
+# Skip heavy test gates when release.sh has just run the full suite.
+if [ "${ACCESSMOD_RELEASE_GATES_DONE:-0}" = "1" ]; then
+	exit 0
+fi
+
+check_manual=0
+check_manual_shots=0
+check_site=0
+check_web=0
+check_rust=0
+
+while IFS= read -r f; do
+	case "$f" in
+	scripts/*.sh | .githooks/*)
+		[ -f "$f" ] && sh -n "$f"
+		;;
+	manual/shots/*)
+		check_manual=1
+		check_manual_shots=1
+		;;
+	manual/*)
+		check_manual=1
+		;;
+	site/*)
+		check_site=1
+		;;
+	web/* | design_system/*)
+		check_web=1
+		;;
+	crates/* | xtask/* | Cargo.toml | Cargo.lock)
+		check_rust=1
+		;;
+	esac
+done <<EOF
+$changed
+EOF
+
+if [ "$check_manual" -eq 1 ]; then
+	echo "pre-push: checking manual/"
+	npm run manual:check
+fi
+
+if [ "$check_manual_shots" -eq 1 ]; then
+	echo "pre-push: typechecking manual/shots/"
+	npm -w @accessmod/manual run typecheck
+fi
+
+if [ "$check_site" -eq 1 ]; then
+	echo "pre-push: building site/"
+	npm -w @accessmod/site run build
+fi
+
+if [ "$check_web" -eq 1 ]; then
+	echo "pre-push: running front-end checks"
+	npm run check
+fi
+
+if [ "$check_rust" -eq 1 ]; then
+	echo "pre-push: running Rust gate"
+	sh scripts/check.sh
+fi
